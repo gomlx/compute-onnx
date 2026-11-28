@@ -1,3 +1,5 @@
+# v0.1.36, 2026-11-28
+
 - 2026-11-20:
   - Implemented safe concurrent backend finalization and weak `Executable` tracking (`backend.go`, `backend_native.go`, `backend_wasm.go`, `internal/engine/{native,web}/{executable,buffer}.go`):
     - Added `xsync.Lifecycle` on `Backend` and `Executable` so `Backend.Finalize()` waits for in-flight executions/compilations/transfers and subsequent calls on derived `Builder`, `Executable`, and `Buffer` objects return `compute.ErrBackendFinalized`.
