@@ -1,4 +1,8 @@
-# v0.1.36, 2026-11-28
+## v0.1.36, v0.1.35 - 2026/11/28
+
+## v0.1.34 - 2026/11/24
+
+## v0.1.33 - 2026/11/21
 
 - 2026-11-20:
   - Implemented safe concurrent backend finalization and weak `Executable` tracking (`backend.go`, `backend_native.go`, `backend_wasm.go`, `internal/engine/{native,web}/{executable,buffer}.go`):
@@ -6,9 +10,13 @@
     - Added `xsync.WeakTracker[Executable]` on `Backend` so `Backend.Finalize()` immediately destroys all live ONNX Runtime sessions and GPU weights instead of waiting for GC.
     - Added `TestFinalize` invoking `backendtest.TestFinalize` (`backend_test.go`).
 
+## v0.1.32 - 2026/11/19
+
 - 2026-11-18:
   - Implemented `Expm1` by lowering it to `Exp(x) - 1` (ONNX native `Expm1` requires Opset 29; backend targets Opset 21), and implemented `IsFinite` using ONNX `IsInf` and `IsNaN` (`!(IsInf(x) || IsNaN(x))`); registered both operations for ONNX Runtime backend capability checks (`internal/graph/ops.go`, `internal/graph/ops_unary.go`).
   - Documented ONNX Opset 21 targeting and future Opset 29 roadmap (`Expm1`, `Log1p`) in `docs/Opsets.md` and `README.md`, and updated `github.com/gomlx/compute` dependency.
+
+## v0.1.31 - 2026/11/17
 
 - 2026-11-17:
   - Updated `RNGBitGenerator(state, shape, algorithm)` (`backend.go`, `internal/graph/ops_rng.go`, `ops_fused_test.go`) for `compute.RNGAlgorithm`: supports canonical Steele `RNGSplitMix64` (`DefaultRNGAlgorithm` on standard EPs), OpenXLA-exact `RNGThreeFry` (`ThreeFry2x32-20`), and pure 32-bit `[4]uint32` `ThreeFry2x32-20` as `RNGDefault` on `WebGPU` (avoiding `Uint64` GPU buffers); disabled `OpTypeRNGBitGenerator` capability on `MIGraphX`.
@@ -18,9 +26,13 @@
   - Added GitHub Actions CI workflow `.github/workflows/windows_amd64_tests.yaml` for `windows/amd64`.
   - Added Windows support in `internal/ort` (`ort_windows.go`, `cuda_copy_windows.go`, `hip_sync_windows.go`, `ORT_API_CALL` in `ort_wrapper.c`, build tags on `cuda_copy.go` and `hip_sync.go`, and cross-platform library path lookup in `ort_test.go`).
 
+## v0.1.30 - 2026/11/15
+
 - 2026-11-15:
   - Added GitHub Actions CI workflows under `.github/workflows/` for `linux/amd64` (native CPU + WASM via `wasmbrowsertest`), `linux/arm64`, and `darwin/arm64` (`macos-latest`).
   - Cleared `AxisNames` on runtime output/buffer shapes (`internal/engine/{native,web}/{executable,buffer}.go`) so concrete `Buffer.Shape()` values match `shapes.Make(...)` without retaining symbolic dynamic axis names (fixing `TestCompliance/DynamicOps/DynamicRNGBitGenerator`).
+
+## v0.1.29 - 2026/11/14
 
 - 2026-11-14:
   - Implemented `Function.ConstantFromBuffer` (`backend.go`, `internal/graph/{builder,function}.go`) reading direct host or device buffer contents directly into constant ONNX nodes and finalizing `buf` when `donate == true`.
@@ -48,6 +60,12 @@
 
 - 2026-11-12:
   - Updated `FusedQuantizedDense` (`internal/graph/ops_fused.go`) to the new `compute.FusedQuantizedDenseConfig` signature, adding full support for scalar, 1D per-channel, and 2D block (`BlockAxis` `0` and `1`, including non-divisible `BlockSize`) `QuantLinear` scales and zero-points across `DenseLayoutInputOutputs` and `DenseLayoutOutputsInput`.
+
+## v0.1.28 - 2026/11/11
+
+## v0.1.27, v0.1.26, v0.1.25 - 2026/11/10
+
+## v0.1.24 - 2026/11/08
 
 - 2026-11-07:
   - Implemented full `Pad` and `DynamicPad` support (`internal/graph/ops_special.go`):
