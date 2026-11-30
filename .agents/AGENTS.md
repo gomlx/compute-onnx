@@ -9,6 +9,9 @@
 - **[`github.com/gomlx/gomlx`](https://github.com/gomlx/gomlx)**: High-level ML framework in Go (tensors, layers, automatic differentiation, optimizers, model training loops). GoMLX delegates lower-level graph compilation and execution to a `compute.Backend`.
 - **[`github.com/gomlx/compute`](https://github.com/gomlx/compute)**: The foundational execution and backend abstraction interface (`compute.Backend`, `compute.Builder`, `compute.Function`, `compute.Executable`, `compute.Buffer`). It defines the unified IR graph and operator set that execution backends implement.
 - **`github.com/gomlx/compute-onnx` (This Repository)**: Implements `compute.Backend` by translating GoMLX computation graphs into ONNX Model Protocol Buffers (`onnx.ModelProto`) at runtime and executing them using ONNX Runtime.
+- **[`github.com/gomlx/compute-cuda`](https://github.com/gomlx/compute-cuda)**: Pure-Go (`CGO_ENABLED=0`) direct CUDA backend (`"cuda"`) using NVIDIA Driver API, cuBLAS, and embedded PTX kernels. Supports Dynamic Shapes. Depends **only** on `github.com/gomlx/compute`.
+- **[`github.com/gomlx/go-xla`](https://github.com/gomlx/go-xla)**: OpenXLA/PJRT backend (`"xla"`). Depends **only** on `github.com/gomlx/compute`.
+- **[`github.com/gomlx/go-darwinml`](https://github.com/gomlx/go-darwinml)**: Apple Silicon hardware acceleration backends (`"mps"` and `"mlx"`). Depends **only** on `github.com/gomlx/compute`.
 
 When navigating the codebase of any of the related projects, read their .agents/AGENTS.md file to get more information about
 the structure of the codebase and their specific conventions.
