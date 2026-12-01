@@ -10,6 +10,15 @@ import (
 	"github.com/pkg/errors"
 )
 
+// DefaultOpsetVersion is the default ai.onnx opset version emitted by compute-onnx.
+// Opset 21 (IR version 9) provides broad compatibility across ONNX Runtime releases
+// and execution providers (CPU, CUDA, ROCm/MIGraphX, WASM/WebGPU).
+// Newer opsets (e.g., 23 for RMSNormalization) can be opted into via "opset=<N>".
+const (
+	DefaultOpsetVersion int64 = 21
+	MinOpsetVersion     int64 = 21
+)
+
 // CompilerFn is the function type used by Builder to compile a graph into a compute.Executable.
 type CompilerFn func(b *Builder) (compute.Executable, error)
 
@@ -20,6 +29,7 @@ type Builder struct {
 	name              string
 	executionProvider executionprovider.Type
 	logSeverity       int
+	opsetVersion      int64
 	compileFn         CompilerFn
 	mainFn            *Function
 	funcs             map[string]*Function
@@ -45,10 +55,11 @@ func NewBuilder(name string, compileFn CompilerFn) *Builder {
 				return errors.Wrapf(compute.ErrNotImplemented, "%s (%d) not implemented for ONNX Runtime backend", op, op)
 			},
 		},
-		name:        name,
-		logSeverity: -1,
-		compileFn:   compileFn,
-		funcs:       make(map[string]*Function),
+		name:         name,
+		logSeverity:  -1,
+		opsetVersion: DefaultOpsetVersion,
+		compileFn:    compileFn,
+		funcs:        make(map[string]*Function),
 	}
 	b.mainFn = NewFunction(compute.MainName, b)
 	b.funcs[compute.MainName] = b.mainFn
@@ -89,6 +100,24 @@ func (b *Builder) SetLogSeverity(severity int) {
 // LogSeverity returns the log severity level for the builder.
 func (b *Builder) LogSeverity() int {
 	return b.logSeverity
+}
+
+// SetOpsetVersion sets the target ai.onnx opset version for the builder.
+// Values <= 0 reset to DefaultOpsetVersion (21).
+func (b *Builder) SetOpsetVersion(version int64) {
+	if version <= 0 {
+		b.opsetVersion = DefaultOpsetVersion
+		return
+	}
+	b.opsetVersion = version
+}
+
+// OpsetVersion returns the target ai.onnx opset version for the builder.
+func (b *Builder) OpsetVersion() int64 {
+	if b.opsetVersion <= 0 {
+		return DefaultOpsetVersion
+	}
+	return b.opsetVersion
 }
 
 // Functions returns all registered functions in the builder.

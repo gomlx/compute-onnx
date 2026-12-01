@@ -272,13 +272,16 @@ func CompileToProto(b *Builder) (*CompiledModel, error) {
 		Output:      outputs,
 	}
 
+	opsetVersion := b.OpsetVersion()
+	irVersion := irVersionForOpset(opsetVersion)
+
 	model := &onnx.ModelProto{
-		IrVersion: 9,
+		IrVersion: irVersion,
 		Graph:     graph,
 		OpsetImport: []*onnx.OperatorSetIdProto{
 			{
 				Domain:  "",
-				Version: 21,
+				Version: opsetVersion,
 			},
 			{
 				Domain:  "com.microsoft",
@@ -313,4 +316,18 @@ func CompileToProto(b *Builder) (*CompiledModel, error) {
 		OutputShapes: outputShapes,
 		UsedDTypes:   usedDTypes,
 	}, nil
+}
+
+// irVersionForOpset returns the ONNX IR version corresponding to the target ai.onnx opset.
+func irVersionForOpset(opset int64) int64 {
+	switch {
+	case opset <= 21:
+		return 9
+	case opset == 22:
+		return 10
+	case opset == 23:
+		return 11
+	default:
+		return 12
+	}
 }

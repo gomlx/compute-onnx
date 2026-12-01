@@ -153,16 +153,24 @@ func TestParseConfig(t *testing.T) {
 		},
 		{config: "cpu,session_clones=0", wantErr: true},
 		{config: "cpu,session_clones=-1", wantErr: true},
+		{config: "cpu,opset=23", wantEP: executionprovider.CPU, wantLog: -1},
+		{config: "cpu,opset=20", wantErr: true},
+		{config: "cpu,opset=abc", wantErr: true},
 		{config: "invalid_option_xyz", wantErr: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.config, func(t *testing.T) {
-			gotEP, gotLog, gotPath, gotCacheDir, gotSessionConfig, err := parseConfig(tt.config)
+			gotEP, gotLog, gotOpset, gotPath, gotCacheDir, gotSessionConfig, err := parseConfig(tt.config)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("parseConfig(%q) error = %v, wantErr %v", tt.config, err, tt.wantErr)
 			}
 			if !tt.wantErr {
+				if tt.config == "cpu,opset=23" && gotOpset != 23 {
+					t.Errorf("got opset = %d, want 23", gotOpset)
+				} else if tt.config != "cpu,opset=23" && gotOpset != 21 {
+					t.Errorf("got opset = %d, want default 21", gotOpset)
+				}
 				if gotEP != tt.wantEP {
 					t.Errorf("got executionProvider = %v, want %v", gotEP, tt.wantEP)
 				}

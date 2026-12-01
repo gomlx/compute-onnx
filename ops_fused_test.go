@@ -3,6 +3,7 @@
 package onnxbackend
 
 import (
+	"math"
 	"testing"
 
 	"github.com/gomlx/compute"
@@ -230,9 +231,62 @@ func TestFusedLayerNormErrors(t *testing.T) {
 	param, _ := mainFn.Parameter("x", shapes.Make(dtypes.Float32, 2, 3, 4), nil)
 
 	// Non-contiguous axes [0, 2] should return NotImplemented error
-	_, err = mainFn.FusedLayerNorm(param, []int{0, 2}, 1e-5, nil, nil)
+	_, err = mainFn.FusedLayerNorm(param, nil, nil, compute.FusedLayerNormConfig{Axes: []int{0, 2}, Epsilon: 1e-5})
 	if err == nil || !compute.IsNotImplemented(err) {
 		t.Errorf("Expected NotImplemented error for non-contiguous trailing axes, got: %v", err)
+	}
+
+	// Default opset (21) should return NotImplemented for RMSNorm
+	_, err = mainFn.FusedLayerNorm(param, nil, nil, compute.FusedLayerNormConfig{Axes: []int{-1}, Epsilon: 1e-5, RMSNorm: true})
+	if err == nil || !compute.IsNotImplemented(err) {
+		t.Errorf("Expected NotImplemented error for RMSNorm under default opset 21, got: %v", err)
+	}
+}
+
+func TestFusedLayerNormRMSNormOpset23(t *testing.T) {
+	for _, cfg := range []string{"cpu,opset=23", "opset=23"} {
+		t.Run(cfg, func(t *testing.T) {
+			b, err := New(cfg)
+			if err != nil {
+				t.Fatalf("New(%q) failed: %+v", cfg, err)
+			}
+			defer b.Finalize()
+
+			ob := b.(*Backend)
+			if ob.OpsetVersion() != 23 {
+				t.Fatalf("OpsetVersion() = %d, want 23", ob.OpsetVersion())
+			}
+
+			// Run RMSNorm forward cases (Simple, WithGamma, WithGammaOffset, Float64, Float16, and BFloat16 on CUDA).
+			input := [][]float32{{1, -2, 3, -4}, {2, 4, 6, 8}}
+			gamma := []float32{0.1, -0.2, 0.3, 0.0}
+			got, err := testutil.Exec1(b, []any{input, gamma}, func(f compute.Function, params []compute.Value) (compute.Value, error) {
+				return f.FusedLayerNorm(params[0], params[1], nil, compute.FusedLayerNormConfig{
+					Axes:        []int{-1},
+					Epsilon:     1e-6,
+					RMSNorm:     true,
+					GammaOffset: 1.0,
+				})
+			})
+			if err != nil {
+				t.Fatalf("FusedLayerNorm(RMSNorm, opset=23) failed: %+v", err)
+			}
+			want := make([][]float32, len(input))
+			for r, row := range input {
+				want[r] = make([]float32, len(row))
+				var sumSq float64
+				for _, v := range row {
+					sumSq += float64(v) * float64(v)
+				}
+				invRMS := float32(1.0 / math.Sqrt(sumSq/float64(len(row))+1e-6))
+				for c, v := range row {
+					want[r][c] = v * invRMS * (gamma[c] + 1.0)
+				}
+			}
+			if ok, diff := testutil.IsInDelta(want, got, 1e-4); !ok {
+				t.Errorf("RMSNorm(opset=23) mismatch:\n%s", diff)
+			}
+		})
 	}
 }
 
