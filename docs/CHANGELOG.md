@@ -1,3 +1,5 @@
+## v0.1.38 - 2026-12-01
+
 - 2026-12-01:
   - Added configurable ONNX target opset version (`opset=<N>`, aliases `opset_version=<N>` / `opsetversion=<N>`, default `21`, minimum `21`) via backend config and `Backend.OpsetVersion()` / `Backend.SetOpsetVersion(int64)` (`backend.go`, `backend_native.go`, `backend_wasm.go`, `internal/graph/builder.go`, `internal/graph/compile.go`), automatically matching ONNX IR versions (`<=21 → 9`, `22 → 10`, `23 → 11`, `>=24 → 12`).
   - Updated `FusedLayerNorm` to the `compute.FusedLayerNormConfig` signature (`internal/graph/ops_fused.go`), adding `GammaOffset` support and dynamic ONNX Opset 23 `RMSNormalization` lowering when `config.RMSNorm && opset >= 23` (returning `compute.ErrNotImplemented` for `opset < 23`).
