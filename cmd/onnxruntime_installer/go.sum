@@ -1,7 +1,7 @@
 github.com/go-logr/logr v1.4.3 h1:CjnDlHq8ikf6E492q6eKboGOC0T8CDaOvkHCIg8idEI=
 github.com/go-logr/logr v1.4.3/go.mod h1:9T104GzyrTigFIr8wt5mBrctHMim0Nb2HLGrmQ40KvY=
-github.com/gomlx/compute-onnx v0.1.38-0.20261201192425-bdcd2e77caec h1:ryONE9CsM4W0q1byvr0+Btqkx3IflhQs5VdhWtR9yzg=
-github.com/gomlx/compute-onnx v0.1.38-0.20261201192425-bdcd2e77caec/go.mod h1:6mp7coXECI/LGi6dLYAT5Ot8o6jm8cwi/0CLX5b5mvo=
+github.com/gomlx/compute-onnx v0.1.38 h1:ucd+epHvm8lgQYT5yPZErwElN+ZwoIt4UB44bFceaeE=
+github.com/gomlx/compute-onnx v0.1.38/go.mod h1:KOEaswZIuzyLsxzT1A6Ws1yWyhmORIJwxLG4grnSmis=
 github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
 github.com/pkg/errors v0.9.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=
 k8s.io/klog/v2 v2.140.0 h1:Tf+J3AH7xnUzZyVVXhTgGhEKnFqye14aadWv7bzXdzc=
