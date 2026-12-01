@@ -110,7 +110,7 @@ github.com/gomlx/compute-onnx/
 ## Architectural Separation & Execution Lifecycle
 
 ### 1. Graph Construction & Compilation (`internal/graph`)
-- **Pure Go**: The `internal/graph` package has **no CGO dependencies**. It builds the DAG of `*Node` operations and translates them directly into an `onnx.ModelProto` (IR version 9, opset 21).
+- **Pure Go**: The `internal/graph` package has **no CGO dependencies**. It builds the DAG of `*Node` operations and translates them directly into an `onnx.ModelProto` (defaulting to IR version 9 / opset 21, configurable via `opset=<N>` or `Backend.SetOpsetVersion` to unlock newer operators such as Opset 23 `RMSNormalization`).
 - **Decoupled Compiler**: `graph.Builder` accepts a `CompilerFn` callback. The graph package does not know whether the serialized protobuf will be executed natively via CGO (`internal/engine/native`) or inside a browser via WebAssembly (`internal/engine/web`).
 - **Graph Optimization**: Constant folding, shape propagation, and sub-graph fusing (e.g. `ConvGeneral`, `DotGeneral`, `SelectAndScatterMax`) happen during the AST lowering phase before protobuf marshaling.
 

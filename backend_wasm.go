@@ -12,6 +12,7 @@ import (
 	"github.com/gomlx/compute"
 	"github.com/gomlx/compute-onnx/internal/engine/web"
 	"github.com/gomlx/compute-onnx/internal/executionprovider"
+	"github.com/gomlx/compute-onnx/internal/graph"
 	onnx "github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/shapes"
 	"github.com/pkg/errors"
@@ -28,14 +29,15 @@ func IsSupportedPlatform() bool {
 	return true
 }
 
-func parseConfig(config string) (ep executionprovider.Type, logSeverity int, enableGraphCapture bool, webVersion string, err error) {
+func parseConfig(config string) (ep executionprovider.Type, logSeverity int, opsetVersion int64, enableGraphCapture bool, webVersion string, err error) {
 	config = strings.TrimSpace(config)
 	logSeverity = -1
+	opsetVersion = graph.DefaultOpsetVersion
 	if config == "" {
 		if web.HasWebGPU() {
-			return executionprovider.WebGPU, -1, false, "", nil
+			return executionprovider.WebGPU, -1, opsetVersion, false, "", nil
 		}
-		return executionprovider.WASM, -1, false, "", nil
+		return executionprovider.WASM, -1, opsetVersion, false, "", nil
 	}
 	if strings.Contains(config, ":") || strings.EqualFold(config, "onnx") || strings.EqualFold(config, "onnxruntime") {
 		parsed, errEnv := ParseGOMLXBackendEnv(config)
@@ -57,14 +59,20 @@ func parseConfig(config string) (ep executionprovider.Type, logSeverity int, ena
 			if key == "log" {
 				var level int
 				if _, errScan := fmt.Sscanf(val, "%d", &level); errScan != nil {
-					return executionprovider.CPU, 0, false, "", errors.Errorf("invalid log level: %q", val)
+					return executionprovider.CPU, 0, 0, false, "", errors.Errorf("invalid log level: %q", val)
 				}
 				logSeverity = max(3-level, 0)
+			} else if key == "opset" || key == "opset_version" || key == "opsetversion" {
+				n, errAtoi := strconv.ParseInt(val, 10, 64)
+				if errAtoi != nil || n < graph.MinOpsetVersion {
+					return executionprovider.CPU, 0, 0, false, "", errors.Errorf("invalid %s %q: expected integer >= %d", key, val, graph.MinOpsetVersion)
+				}
+				opsetVersion = n
 			} else if key == "graph_capture" || key == "graphcapture" || key == "enable_graph_capture" || key == "enablegraphcapture" {
 				var errBool error
 				enableGraphCapture, errBool = strconv.ParseBool(val)
 				if errBool != nil {
-					return executionprovider.CPU, 0, false, "", errors.Wrapf(errBool, "invalid boolean value for %q: %q", key, val)
+					return executionprovider.CPU, 0, 0, false, "", errors.Wrapf(errBool, "invalid boolean value for %q: %q", key, val)
 				}
 			} else if key == "web_version" || key == "webversion" {
 				webVersion = val
@@ -79,7 +87,7 @@ func parseConfig(config string) (ep executionprovider.Type, logSeverity int, ena
 				key == "session_pool" || key == "sessionpool" {
 				// Ignored on WASM/Web platform.
 			} else {
-				return executionprovider.CPU, 0, false, "", errors.Errorf("unknown configuration option %q", key)
+				return executionprovider.CPU, 0, 0, false, "", errors.Errorf("unknown configuration option %q", key)
 			}
 			continue
 		}
@@ -103,7 +111,7 @@ func parseConfig(config string) (ep executionprovider.Type, logSeverity int, ena
 		} else if partLower == "graph_capture" || partLower == "graphcapture" {
 			enableGraphCapture = true
 		} else {
-			return executionprovider.CPU, 0, false, "", errors.Errorf("unknown web backend option: %q (expected \"webgpu\", \"wasm\", \"webgl\", \"webnn\", \"graph_capture\", or \"cpu\"/\"gpu\")", part)
+			return executionprovider.CPU, 0, 0, false, "", errors.Errorf("unknown web backend option: %q (expected \"webgpu\", \"wasm\", \"webgl\", \"webnn\", \"graph_capture\", or \"cpu\"/\"gpu\")", part)
 		}
 	}
 	if !hasEP {
@@ -113,12 +121,12 @@ func parseConfig(config string) (ep executionprovider.Type, logSeverity int, ena
 			ep = executionprovider.WASM
 		}
 	}
-	return ep, logSeverity, enableGraphCapture, webVersion, nil
+	return ep, logSeverity, opsetVersion, enableGraphCapture, webVersion, nil
 }
 
 // New creates a new ONNX Runtime Web backend instance.
 func New(config string) (compute.Backend, error) {
-	ep, logSeverity, enableGraphCapture, webVersion, err := parseConfig(config)
+	ep, logSeverity, opsetVersion, enableGraphCapture, webVersion, err := parseConfig(config)
 	if err != nil {
 		return nil, err
 	}
@@ -149,6 +157,7 @@ func New(config string) (compute.Backend, error) {
 		executionProvider:  ep,
 		webVersion:         webVersion,
 		logSeverity:        logSeverity,
+		opsetVersion:       opsetVersion,
 		enableGraphCapture: enableGraphCapture,
 		hasFloat64:         hasFloat64,
 		hasFloat16:         hasFloat16,

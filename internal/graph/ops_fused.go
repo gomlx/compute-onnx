@@ -359,19 +359,37 @@ func (f *Function) FusedActivation(x compute.Value, cfg compute.ActivationConfig
 	}
 }
 
-// FusedLayerNorm applies layer normalization over specified axes using ONNX LayerNormalization (opset 17+).
-func (f *Function) FusedLayerNorm(x compute.Value, axes []int, epsilon float64, gamma, beta compute.Value) (compute.Value, error) {
+// FusedLayerNorm applies layer normalization (ONNX LayerNormalization, opset 17+)
+// or RMS normalization (ONNX RMSNormalization, opset 23+) over contiguous trailing axes.
+func (f *Function) FusedLayerNorm(x, gamma, beta compute.Value, config compute.FusedLayerNormConfig) (compute.Value, error) {
+	if config.RMSNorm && f.builder.OpsetVersion() < 23 {
+		return nil, errors.Wrapf(compute.ErrNotImplemented,
+			"FusedLayerNorm: RMSNorm requires ONNX opset >= 23 (current opset=%d; configure e.g. \"onnx:opset=23\")",
+			f.builder.OpsetVersion())
+	}
 	xNode, ok := x.(*Node)
 	if !ok {
 		return nil, errors.New("FusedLayerNorm: input must be a valid onnxruntime node")
 	}
-
-	rank := xNode.shape.Rank()
-	if len(axes) == 0 || len(axes) > rank {
-		return nil, errors.Wrapf(compute.ErrNotImplemented, "FusedLayerNorm: invalid axes %v for rank %d", axes, rank)
+	if config.NormalizationDType != dtypes.InvalidDType && config.NormalizationDType != xNode.shape.DType &&
+		!((xNode.shape.DType == dtypes.Float16 || xNode.shape.DType == dtypes.BFloat16) && config.NormalizationDType == dtypes.Float32) {
+		return nil, errors.Wrapf(compute.ErrNotImplemented, "FusedLayerNorm: NormalizationDType %s not supported for %s input in ONNX backend", config.NormalizationDType, xNode.shape.DType)
 	}
 
-	// ONNX LayerNormalization requires axes to form a contiguous trailing suffix: [rank-k, ..., rank-1]
+	rank := xNode.shape.Rank()
+	axes := config.Axes
+	if len(axes) == 0 {
+		if rank == 0 {
+			return nil, errors.Wrapf(compute.ErrNotImplemented, "FusedLayerNorm: cannot normalize scalar (rank 0)")
+		}
+		axes = []int{rank - 1}
+	}
+	if len(axes) > rank {
+		return nil, errors.Wrapf(compute.ErrNotImplemented, "FusedLayerNorm: invalid axes %v for rank %d", axes, rank)
+	}
+	epsilon := config.Epsilon
+
+	// ONNX LayerNormalization and RMSNormalization require axes to form a contiguous trailing suffix: [rank-k, ..., rank-1]
 	k := len(axes)
 	startAxis := rank - k
 	for i, a := range axes {
@@ -380,7 +398,7 @@ func (f *Function) FusedLayerNorm(x compute.Value, axes []int, epsilon float64, 
 			normalizedAxis += rank
 		}
 		if normalizedAxis != startAxis+i {
-			return nil, errors.Wrapf(compute.ErrNotImplemented, "FusedLayerNorm: ONNX LayerNormalization requires contiguous trailing axes [axis..rank-1], got axes=%v for rank %d", axes, rank)
+			return nil, errors.Wrapf(compute.ErrNotImplemented, "FusedLayerNorm: ONNX normalization requires contiguous trailing axes [axis..rank-1], got axes=%v for rank %d", axes, rank)
 		}
 	}
 
@@ -390,6 +408,17 @@ func (f *Function) FusedLayerNorm(x compute.Value, axes []int, epsilon float64, 
 		gammaNode, ok = gamma.(*Node)
 		if !ok {
 			return nil, errors.New("FusedLayerNorm: gamma must be a valid onnxruntime node")
+		}
+		if config.GammaOffset != 0 {
+			offsetVal, err := MakeScalar(f, config.GammaOffset, gammaNode.shape.DType)
+			if err != nil {
+				return nil, err
+			}
+			scaledGamma, err := f.Add(gammaNode, offsetVal)
+			if err != nil {
+				return nil, err
+			}
+			gammaNode = scaledGamma.(*Node)
 		}
 	} else {
 		// Construct gamma as constant tensor of 1s matching normalized shape
@@ -438,6 +467,40 @@ func (f *Function) FusedLayerNorm(x compute.Value, axes []int, epsilon float64, 
 		gammaNode = constVal.(*Node)
 	}
 
+	stashType := int64(onnx.TensorProto_FLOAT)
+	if config.NormalizationDType == dtypes.Float64 || (config.NormalizationDType == dtypes.InvalidDType && xNode.shape.DType == dtypes.Float64) {
+		stashType = int64(onnx.TensorProto_DOUBLE)
+	}
+
+	if config.RMSNorm {
+		rmsNode := f.addNode(&Node{
+			opType: "RMSNormalization",
+			inputs: []*Node{xNode, gammaNode},
+			shape:  xNode.shape,
+			attributes: []*onnx.AttributeProto{
+				{
+					Name: "axis",
+					Type: onnx.AttributeProto_INT,
+					I:    int64(startAxis),
+				},
+				{
+					Name: "epsilon",
+					Type: onnx.AttributeProto_FLOAT,
+					F:    float32(epsilon),
+				},
+				{
+					Name: "stash_type",
+					Type: onnx.AttributeProto_INT,
+					I:    stashType,
+				},
+			},
+		})
+		if beta != nil {
+			return f.Add(rmsNode, beta)
+		}
+		return rmsNode, nil
+	}
+
 	inputs := []*Node{xNode, gammaNode}
 
 	if beta != nil {
@@ -462,6 +525,11 @@ func (f *Function) FusedLayerNorm(x compute.Value, axes []int, epsilon float64, 
 				Name: "epsilon",
 				Type: onnx.AttributeProto_FLOAT,
 				F:    float32(epsilon),
+			},
+			{
+				Name: "stash_type",
+				Type: onnx.AttributeProto_INT,
+				I:    stashType,
 			},
 		},
 	}

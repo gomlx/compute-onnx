@@ -18,6 +18,7 @@ import (
 	"github.com/gomlx/compute-onnx/internal/device/rocm"
 	"github.com/gomlx/compute-onnx/internal/engine/native"
 	"github.com/gomlx/compute-onnx/internal/executionprovider"
+	"github.com/gomlx/compute-onnx/internal/graph"
 	ort "github.com/gomlx/compute-onnx/internal/ort"
 	"github.com/gomlx/compute-onnx/support/onnxruntime"
 	onnx "github.com/gomlx/compute-onnx/support/protos"
@@ -154,12 +155,14 @@ func initializeORT(executionProvider executionprovider.Type, customLibPath strin
 }
 
 // parseConfig parses the backend configuration string and returns the selected GPU
-// execution provider ("cuda", "migraphx", or "" for CPU), log severity, custom ORT library path,
-// the MIGraphX compiled-program cache directory ("" to disable caching), and runtime SessionConfig.
-func parseConfig(config string) (executionProvider executionprovider.Type, logSeverity int, customLibPath string, migraphxCacheDir string, sessionConfig SessionConfig, err error) {
+// execution provider ("cuda", "migraphx", or "" for CPU), log severity, target ONNX opset version,
+// custom ORT library path, the MIGraphX compiled-program cache directory ("" to disable caching),
+// and runtime SessionConfig.
+func parseConfig(config string) (executionProvider executionprovider.Type, logSeverity int, opsetVersion int64, customLibPath string, migraphxCacheDir string, sessionConfig SessionConfig, err error) {
 	executionProvider = executionprovider.CPU
 	hasProvider := false
 	logSeverity = -1 // not set
+	opsetVersion = graph.DefaultOpsetVersion
 	migraphxCacheDir = os.Getenv("GOMLX_MIGRAPHX_CACHE_DIR")
 	sessionConfig = DefaultSessionConfig()
 
@@ -168,7 +171,7 @@ func parseConfig(config string) (executionProvider executionprovider.Type, logSe
 			var errEnv error
 			config, errEnv = ParseGOMLXBackendEnv(envVal)
 			if errEnv != nil {
-				return executionprovider.CPU, 0, "", "", sessionConfig, errEnv
+				return executionprovider.CPU, 0, 0, "", "", sessionConfig, errEnv
 			}
 		}
 	} else if strings.Contains(config, ":") || strings.EqualFold(config, "onnx") || strings.EqualFold(config, "onnxruntime") {
@@ -176,7 +179,7 @@ func parseConfig(config string) (executionProvider executionprovider.Type, logSe
 		if errEnv == nil {
 			config = parsed
 		} else if !isLibraryPath(config) && !strings.Contains(config, "=") {
-			return executionprovider.CPU, 0, "", "", sessionConfig, errEnv
+			return executionprovider.CPU, 0, 0, "", "", sessionConfig, errEnv
 		}
 	}
 
@@ -184,12 +187,12 @@ func parseConfig(config string) (executionProvider executionprovider.Type, logSe
 	if config == "" {
 		envPath := os.Getenv("ONNXRUNTIME_SHARED_LIBRARY_PATH")
 		if envPath != "" {
-			return detectGPUProvider(filepath.Dir(envPath), false), -1, "", migraphxCacheDir, sessionConfig, nil
+			return detectGPUProvider(filepath.Dir(envPath), false), -1, opsetVersion, "", migraphxCacheDir, sessionConfig, nil
 		}
 		if installDir, installErr := onnxruntime.GetInstallPath(); installErr == nil {
-			return detectGPUProvider(installDir, true), -1, "", migraphxCacheDir, sessionConfig, nil
+			return detectGPUProvider(installDir, true), -1, opsetVersion, "", migraphxCacheDir, sessionConfig, nil
 		}
-		return detectGPUProvider("", true), -1, "", migraphxCacheDir, sessionConfig, nil
+		return detectGPUProvider("", true), -1, opsetVersion, "", migraphxCacheDir, sessionConfig, nil
 	}
 
 	parts := strings.SplitSeq(config, ",")
@@ -206,10 +209,16 @@ func parseConfig(config string) (executionProvider executionprovider.Type, logSe
 			case "log":
 				var level int
 				if _, errScan := fmt.Sscanf(val, "%d", &level); errScan != nil {
-					return executionprovider.CPU, 0, "", "", sessionConfig, errors.Errorf("invalid log level: %q", val)
+					return executionprovider.CPU, 0, 0, "", "", sessionConfig, errors.Errorf("invalid log level: %q", val)
 				}
 				severity := max(3-level, 0)
 				logSeverity = severity
+			case "opset", "opset_version", "opsetversion":
+				n, errAtoi := strconv.ParseInt(val, 10, 64)
+				if errAtoi != nil || n < graph.MinOpsetVersion {
+					return executionprovider.CPU, 0, 0, "", "", sessionConfig, errors.Errorf("invalid %s %q: expected integer >= %d", key, val, graph.MinOpsetVersion)
+				}
+				opsetVersion = n
 			case "migraphx_cache_dir", "migraphxcachedir":
 				migraphxCacheDir = val
 			case "web_version", "webversion":
@@ -217,31 +226,31 @@ func parseConfig(config string) (executionProvider executionprovider.Type, logSe
 			case "intra_op_num_threads", "intraopnumthreads", "intra_threads":
 				n, errAtoi := strconv.Atoi(val)
 				if errAtoi != nil || n < 0 {
-					return executionprovider.CPU, 0, "", "", sessionConfig, errors.Errorf("invalid intra_op_num_threads %q: expected non-negative integer", val)
+					return executionprovider.CPU, 0, 0, "", "", sessionConfig, errors.Errorf("invalid intra_op_num_threads %q: expected non-negative integer", val)
 				}
 				sessionConfig.IntraOpNumThreads = n
 			case "inter_op_num_threads", "interopnumthreads", "inter_threads":
 				n, errAtoi := strconv.Atoi(val)
 				if errAtoi != nil || n < 0 {
-					return executionprovider.CPU, 0, "", "", sessionConfig, errors.Errorf("invalid inter_op_num_threads %q: expected non-negative integer", val)
+					return executionprovider.CPU, 0, 0, "", "", sessionConfig, errors.Errorf("invalid inter_op_num_threads %q: expected non-negative integer", val)
 				}
 				sessionConfig.InterOpNumThreads = n
 			case "cpu_mem_arena", "cpumemarena":
 				bVal, errBool := strconv.ParseBool(val)
 				if errBool != nil {
-					return executionprovider.CPU, 0, "", "", sessionConfig, errors.Errorf("invalid cpu_mem_arena %q: expected boolean", val)
+					return executionprovider.CPU, 0, 0, "", "", sessionConfig, errors.Errorf("invalid cpu_mem_arena %q: expected boolean", val)
 				}
 				sessionConfig.CpuMemArena = &bVal
 			case "mem_pattern", "mempattern":
 				bVal, errBool := strconv.ParseBool(val)
 				if errBool != nil {
-					return executionprovider.CPU, 0, "", "", sessionConfig, errors.Errorf("invalid mem_pattern %q: expected boolean", val)
+					return executionprovider.CPU, 0, 0, "", "", sessionConfig, errors.Errorf("invalid mem_pattern %q: expected boolean", val)
 				}
 				sessionConfig.MemPattern = &bVal
 			case "execution_mode", "executionmode":
 				valLower := strings.ToLower(val)
 				if valLower != "parallel" && valLower != "sequential" && val != "0" && val != "1" {
-					return executionprovider.CPU, 0, "", "", sessionConfig, errors.Errorf("invalid execution_mode %q: expected \"parallel\" or \"sequential\"", val)
+					return executionprovider.CPU, 0, 0, "", "", sessionConfig, errors.Errorf("invalid execution_mode %q: expected \"parallel\" or \"sequential\"", val)
 				}
 				sessionConfig.ExecutionMode = valLower
 			case "graph_optimization_level", "graphoptimizationlevel", "opt_level", "optlevel":
@@ -260,18 +269,18 @@ func parseConfig(config string) (executionProvider executionprovider.Type, logSe
 				default:
 					n, errAtoi := strconv.Atoi(val)
 					if errAtoi != nil || n < 0 {
-						return executionprovider.CPU, 0, "", "", sessionConfig, errors.Errorf("invalid graph_optimization_level %q", val)
+						return executionprovider.CPU, 0, 0, "", "", sessionConfig, errors.Errorf("invalid graph_optimization_level %q", val)
 					}
 					sessionConfig.GraphOptimizationLevel = n
 				}
 			case "session_clones", "sessionclones", "clones", "session_pool", "sessionpool":
 				n, errAtoi := strconv.Atoi(val)
 				if errAtoi != nil || n <= 0 {
-					return executionprovider.CPU, 0, "", "", sessionConfig, errors.Errorf("invalid %s %q: expected positive integer", key, val)
+					return executionprovider.CPU, 0, 0, "", "", sessionConfig, errors.Errorf("invalid %s %q: expected positive integer", key, val)
 				}
 				sessionConfig.SessionClones = n
 			default:
-				return executionprovider.CPU, 0, "", "", sessionConfig, errors.Errorf("unknown config option: %q", key)
+				return executionprovider.CPU, 0, 0, "", "", sessionConfig, errors.Errorf("unknown config option: %q", key)
 			}
 		} else {
 			partLower := strings.ToLower(part)
@@ -305,7 +314,7 @@ func parseConfig(config string) (executionProvider executionprovider.Type, logSe
 				if isLibraryPath(part) {
 					customLibPath = part
 				} else {
-					return executionprovider.CPU, 0, "", "", sessionConfig, errors.Errorf("invalid config value %q: expected \"cpu\", \"cuda\", \"migraphx\", path to ORT library, or key=value option", part)
+					return executionprovider.CPU, 0, 0, "", "", sessionConfig, errors.Errorf("invalid config value %q: expected \"cpu\", \"cuda\", \"migraphx\", path to ORT library, or key=value option", part)
 				}
 			}
 		}
@@ -325,7 +334,7 @@ func parseConfig(config string) (executionProvider executionprovider.Type, logSe
 			executionProvider = detectGPUProvider(dir, true)
 		}
 	}
-	return executionProvider, logSeverity, customLibPath, migraphxCacheDir, sessionConfig, nil
+	return executionProvider, logSeverity, opsetVersion, customLibPath, migraphxCacheDir, sessionConfig, nil
 }
 
 // detectGPUProvider auto-detects which GPU execution provider to use: "cuda" if an NVIDIA GPU
@@ -358,7 +367,7 @@ func New(config string) (compute.Backend, error) {
 		return nil, errors.Errorf("onnxruntime backend is not supported on platform %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
 
-	executionProvider, logSeverity, customLibPath, migraphxCacheDir, sessionConfig, err := parseConfig(config)
+	executionProvider, logSeverity, opsetVersion, customLibPath, migraphxCacheDir, sessionConfig, err := parseConfig(config)
 	if err != nil {
 		return nil, err
 	}
@@ -384,6 +393,7 @@ func New(config string) (compute.Backend, error) {
 		executionProvider: executionProvider,
 		migraphxCacheDir:  migraphxCacheDir,
 		logSeverity:       logSeverity,
+		opsetVersion:      opsetVersion,
 		sessionConfig:     sessionConfig,
 		hasFloat64:        true,
 		hasFloat16:        true,

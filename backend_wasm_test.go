@@ -114,7 +114,7 @@ func TestParseConfigGraphCapture(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.config, func(t *testing.T) {
-			ep, _, gc, wv, err := parseConfig(tt.config)
+			ep, _, _, gc, wv, err := parseConfig(tt.config)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("parseConfig(%q) error = %v, wantErr %v", tt.config, err, tt.wantErr)
 			}

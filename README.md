@@ -22,7 +22,7 @@ It allows GoMLX models to be executed via ONNX Runtime using:
 - **Native Desktop/Server**: CPU, CUDA (NVIDIA GPU), or MIGraphX (AMD ROCm GPU).
 - **WebAssembly / Browser**: WebGPU, CPU (WASM SIMD), WebNN, or WebGL in browsers (see [ORT Web Guide](docs/ort-web.md)).
 
-It supports dynamic shapes and exporting models to `.onnx` files. It currently targets **ONNX Opset 21** for broader compatibility across ONNX Runtime versions and execution providers (see [ONNX Opset Targeting & Upgrade Roadmap](docs/Opsets.md)).
+It supports dynamic shapes and exporting models to `.onnx` files. It defaults to **ONNX Opset 21** for broad compatibility across ONNX Runtime versions and execution providers, and supports opting into newer opsets via `opset=<N>` (e.g. `GOMLX_BACKEND="onnx:cuda,opset=23"` for native `RMSNormalization`; see [ONNX Opset Targeting & Upgrade Roadmap](docs/Opsets.md)).
 
 ## Example Usage
 
@@ -102,6 +102,8 @@ Fine-tune ONNX Runtime session execution, multi-threading, and memory behavior:
   - Aliases: `graphoptimizationlevel`, `opt_level`, `optlevel`.
 - **`session_clones=<int>`**: Maximum number of concurrent ONNX Runtime session clones pooled per compiled Executable. Default is `8` on CPU (`1` on GPU). Clones are allocated on-demand as concurrent goroutines execute, eliminating session lock contention across workers while avoiding unnecessary memory allocation for single-threaded tasks.
   - Aliases: `sessionclones`, `clones`, `session_pool`, `sessionpool`.
+- **`opset=<int>`**: Target `ai.onnx` opset version for generated ONNX graphs (default `21`, minimum `21`). Setting `opset=23` or higher enables opset-23+ operators such as native `RMSNormalization` for `FusedLayerNorm` with `RMSNorm=true` (requires an ONNX Runtime version that supports the requested opset).
+  - Aliases: `opset_version`, `opsetversion`.
 
 **Example for high-throughput multi-worker concurrent inference**:
 ```bash

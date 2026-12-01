@@ -47,6 +47,7 @@ type Backend struct {
 	migraphxCacheDir   string                 // Native MIGraphX compiled-program cache directory ("migraphx_cache_dir" config key); empty disables caching.
 	webVersion         string
 	logSeverity        int
+	opsetVersion       int64
 	sessionConfig      SessionConfig
 	enableGraphCapture bool
 	hasFloat64         bool
@@ -56,6 +57,24 @@ type Backend struct {
 
 	lifecycle   xsync.Lifecycle
 	execTracker xsync.WeakTracker[Executable]
+}
+
+// OpsetVersion returns the target ai.onnx opset version used when compiling graphs (default 21).
+func (b *Backend) OpsetVersion() int64 {
+	if b.opsetVersion <= 0 {
+		return graph.DefaultOpsetVersion
+	}
+	return b.opsetVersion
+}
+
+// SetOpsetVersion overrides the target ai.onnx opset version used for subsequently compiled graphs.
+// Values <= 0 reset to graph.DefaultOpsetVersion (21).
+func (b *Backend) SetOpsetVersion(version int64) {
+	if version <= 0 {
+		b.opsetVersion = graph.DefaultOpsetVersion
+		return
+	}
+	b.opsetVersion = version
 }
 
 // SessionConfig returns the session options configured for this backend.
@@ -265,6 +284,7 @@ func (b *Backend) Builder(name string) compute.Builder {
 	gb.SetBackend(b)
 	gb.SetExecutionProvider(b.executionProvider)
 	gb.SetLogSeverity(b.logSeverity)
+	gb.SetOpsetVersion(b.OpsetVersion())
 	return gb
 }
 
