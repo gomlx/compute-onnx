@@ -2,7 +2,7 @@ module github.com/gomlx/compute-onnx/cmd/onnxruntime_installer
 
 go 1.27
 
-require github.com/gomlx/compute-onnx v0.1.43-0.20261207103524-f892e1bde329
+require github.com/gomlx/compute-onnx v0.1.43-0.20261208140305-b12f9bba9b16
 
 require (
 	github.com/go-logr/logr v1.4.3 // indirect
