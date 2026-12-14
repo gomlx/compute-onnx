@@ -5,9 +5,11 @@
 package web
 
 import (
+	"sync"
 	"syscall/js"
 
 	"github.com/gomlx/compute"
+	"github.com/gomlx/compute-onnx/internal/engine"
 	"github.com/gomlx/compute-onnx/internal/executionprovider"
 	onnx "github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/dtypes"
@@ -28,6 +30,12 @@ type Executable struct {
 	outputNames      []string
 	outputShapes     []shapes.Shape
 	modelProto       *onnx.ModelProto
+	profiler         *engine.ExecProfiler
+
+	// runMu serializes concurrent Execute calls because onnxruntime-web's
+	// InferenceSession.run() does not allow overlapping in-flight runs and
+	// WebGPU pre-allocated input buffers are shared across calls.
+	runMu sync.Mutex
 
 	// WebGPU optimization fields
 	isWebGPU        bool
@@ -153,6 +161,11 @@ func (e *Executable) SetUntrack(fn func()) {
 	e.untrack = fn
 }
 
+// SetProfiler attaches an execution-level profiler hook to this Executable.
+func (e *Executable) SetProfiler(p *engine.ExecProfiler) {
+	e.profiler = p
+}
+
 // Finalize releases the underlying session and GPU buffers.
 func (e *Executable) Finalize() {
 	if e == nil {
@@ -178,9 +191,14 @@ func (e *Executable) Finalize() {
 }
 
 // Execute runs the executable with the provided inputs.
-func (e *Executable) Execute(inputs []compute.Buffer, donate []bool, defaultDevice compute.DeviceNum) ([]compute.Buffer, error) {
+func (e *Executable) Execute(inputs []compute.Buffer, donate []bool, defaultDevice compute.DeviceNum) (outs []compute.Buffer, err error) {
 	if e == nil {
 		return nil, errors.New("Execute: executable is nil")
+	}
+	if sess, tok, startNs, t0, active := e.profiler.Begin(); active {
+		defer func() {
+			e.profiler.End(sess, tok, startNs, t0, err)
+		}()
 	}
 	if e.backendLifecycle != nil {
 		if !e.backendLifecycle.Enter() {
@@ -207,6 +225,9 @@ func (e *Executable) Execute(inputs []compute.Buffer, donate []bool, defaultDevi
 	if len(inputs) != expectedInputs {
 		return nil, errors.Errorf("expected %d inputs, got %d", expectedInputs, len(inputs))
 	}
+
+	e.runMu.Lock()
+	defer e.runMu.Unlock()
 
 	global := js.Global()
 	feeds := global.Get("Object").New()

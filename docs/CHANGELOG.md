@@ -1,8 +1,12 @@
 ## Unreleased
 
 - 2026-12-14:
-  - `backend.go`, `profile.go`, `internal/graph/{builder,node,function,compile}.go`:
-    - Implemented experimental `Builder.{PushAnnotation,PopAnnotation,CurrentAnnotation}`, populating `onnx.NodeProto.Name` with inspected annotation labels, and implemented `profile.BackendProfiler` (`Capabilities.Profiling`: `Annotations`, `RuntimeToggle`, `OpTimers`, `Timeline`) with execution-level spans for both native and web targets. Verified with `backendtest.TestProfiling`.
+  - `backend.go`, `profile.go`, `internal/engine/profiler.go`, `internal/engine/{native,web}/executable.go`, `internal/graph/{builder,node,function,compile}.go`:
+    - Implemented experimental `Builder.{PushAnnotation,PopAnnotation,CurrentAnnotation}`, populating `onnx.NodeProto.Name` with inspected annotation labels, and implemented `profile.BackendProfiler` (`Capabilities.Profiling`: `Annotations`, `RuntimeToggle`, `OpTimers`, `Timeline`) directly on `Executable` via `engine.ExecProfiler` (preserving `*Executable` type identity for `SaveModel` and `onnx_printer`), recording execution-level spans for both native and web targets. Verified with `backendtest.TestProfiling`.
+  - `internal/graph/ops_fused.go`:
+    - Implemented `compute.ActivationSoftplus` (including configurable `Beta`, casting `BFloat16` and non-CUDA `Float16` through `Float32`, and decomposing non-CUDA `Float64` via the numerically stable `max(z, 0) + log1p(exp(-|z|))` identity).
+  - `internal/engine/web/executable.go`:
+    - Serialized concurrent `Executable.Execute` calls with a mutex to prevent `onnxruntime-web` `"Session already started"` / `"Session mismatch"` errors under concurrent execution.
 
 ## v0.1.43 - 2026-12-13
 

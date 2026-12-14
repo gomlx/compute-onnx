@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"github.com/gomlx/compute"
+	"github.com/gomlx/compute-onnx/internal/engine"
 	"github.com/gomlx/compute-onnx/internal/executionprovider"
 	ort "github.com/gomlx/compute-onnx/internal/ort"
 	"github.com/gomlx/compute-onnx/internal/sessionconfig"
@@ -74,6 +75,7 @@ type Executable struct {
 	mu sync.Mutex
 
 	modelProto *onnx.ModelProto
+	profiler   *engine.ExecProfiler
 }
 
 var _ compute.Executable = (*Executable)(nil)
@@ -148,6 +150,11 @@ func (e *Executable) SetUntrack(fn func()) {
 	e.cloneMu.Lock()
 	e.untrack = fn
 	e.cloneMu.Unlock()
+}
+
+// SetProfiler attaches an execution-level profiler hook to this Executable.
+func (e *Executable) SetProfiler(p *engine.ExecProfiler) {
+	e.profiler = p
 }
 
 func (e *Executable) Finalize() {
@@ -321,9 +328,14 @@ func (e *Executable) releaseClone(clone *sessionClone) {
 	e.clonesChan <- clone
 }
 
-func (e *Executable) Execute(inputs []compute.Buffer, donate []bool, defaultDevice compute.DeviceNum) ([]compute.Buffer, error) {
+func (e *Executable) Execute(inputs []compute.Buffer, donate []bool, defaultDevice compute.DeviceNum) (outs []compute.Buffer, err error) {
 	if e == nil {
 		return nil, errors.New("Execute: executable is nil")
+	}
+	if sess, tok, startNs, t0, active := e.profiler.Begin(); active {
+		defer func() {
+			e.profiler.End(sess, tok, startNs, t0, err)
+		}()
 	}
 	if e.backendLifecycle != nil {
 		if !e.backendLifecycle.Enter() {

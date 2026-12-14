@@ -119,6 +119,7 @@ func TestFusedActivation(t *testing.T) {
 		{"Tanh", compute.ActivationTanh, []float32{0, -0.76159416, 0.9640276, -0.99505475, 0.9993293, -0.9999092, 0.9999877}, 1e-5},
 		{"GeluExact", compute.ActivationGelu, []float32{0, -0.15865526, 1.9544997, -4.0496886e-03, 3.9998736, -1.3411045e-06, 6}, 1e-5},
 		{"GeluApproximate", compute.ActivationGeluApproximate, []float32{0, -0.15880796, 1.9545977, -3.6375225e-03, 3.9999294, 0, 6}, 0.01},
+		{"Softplus", compute.ActivationSoftplus, []float32{0.6931472, 0.3132617, 2.126928, 0.04858735, 4.01815, 0.0067153485, 6.0024757}, 1e-5},
 	}
 
 	for _, tc := range tests {

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/gomlx/compute"
+	"github.com/gomlx/compute-onnx/internal/engine"
 	"github.com/gomlx/compute-onnx/internal/executionprovider"
 	"github.com/gomlx/compute-onnx/internal/graph"
 	"github.com/gomlx/compute-onnx/internal/sessionconfig"
@@ -299,13 +300,8 @@ func (b *Backend) Builder(name string) compute.Builder {
 		if len(compiled.Annotations) > 0 {
 			b.annotatedExecCount.Add(1)
 		}
-		return &profiledExecutable{
-			inner:       exec,
-			backend:     b,
-			name:        name,
-			annotations: compiled.Annotations,
-			outShapes:   compiled.OutputShapes,
-		}, nil
+		exec.SetProfiler(engine.NewExecProfiler(&b.profileSession, name, compiled.Annotations, compiled.OutputShapes))
+		return exec, nil
 	})
 	gb.SetBackend(b)
 	gb.SetExecutionProvider(b.executionProvider)
