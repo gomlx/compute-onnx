@@ -68,6 +68,9 @@ func (f *Function) addNode(node *Node) *Node {
 			node.name = fmt.Sprintf("node_%d", f.nodeCount)
 		}
 	}
+	if f.builder != nil && node.annotation == nil {
+		node.annotation = f.builder.CurrentAnnotation()
+	}
 	f.nodes = append(f.nodes, node)
 	f.recordDynamicAxisSources(node)
 	return node
@@ -410,6 +413,9 @@ func (f *Function) Parameter(name string, shape shapes.Shape, spec *compute.Shar
 		shape:  shape,
 	}
 	f.params = append(f.params, node)
+	if f.builder != nil && node.annotation == nil {
+		node.annotation = f.builder.CurrentAnnotation()
+	}
 	f.nodes = append(f.nodes, node)
 	f.recordDynamicAxisSources(node)
 	return node, nil

@@ -33,6 +33,37 @@ type Builder struct {
 	compileFn         CompilerFn
 	mainFn            *Function
 	funcs             map[string]*Function
+	annotationStack   []any
+}
+
+// PushAnnotation implements compute.Builder.
+func (b *Builder) PushAnnotation(annotation any) error {
+	if b.backend != nil && b.backend.IsFinalized() {
+		return errors.Wrapf(compute.ErrBackendFinalized, "Builder.PushAnnotation(%q)", b.name)
+	}
+	b.annotationStack = append(b.annotationStack, annotation)
+	return nil
+}
+
+// PopAnnotation implements compute.Builder.
+func (b *Builder) PopAnnotation() error {
+	if b.backend != nil && b.backend.IsFinalized() {
+		return errors.Wrapf(compute.ErrBackendFinalized, "Builder.PopAnnotation(%q)", b.name)
+	}
+	if len(b.annotationStack) == 0 {
+		return errors.Errorf("Builder.PopAnnotation(%q): annotation stack is empty", b.name)
+	}
+	b.annotationStack[len(b.annotationStack)-1] = nil
+	b.annotationStack = b.annotationStack[:len(b.annotationStack)-1]
+	return nil
+}
+
+// CurrentAnnotation implements compute.Builder.
+func (b *Builder) CurrentAnnotation() any {
+	if b == nil || len(b.annotationStack) == 0 {
+		return nil
+	}
+	return b.annotationStack[len(b.annotationStack)-1]
 }
 
 // SetBackend associates the owning compute.Backend with this Builder.

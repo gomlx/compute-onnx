@@ -1,3 +1,9 @@
+## Unreleased
+
+- 2026-12-14:
+  - `backend.go`, `profile.go`, `internal/graph/{builder,node,function,compile}.go`:
+    - Implemented experimental `Builder.{PushAnnotation,PopAnnotation,CurrentAnnotation}`, populating `onnx.NodeProto.Name` with inspected annotation labels, and implemented `profile.BackendProfiler` (`Capabilities.Profiling`: `Annotations`, `RuntimeToggle`, `OpTimers`, `Timeline`) with execution-level spans for both native and web targets. Verified with `backendtest.TestProfiling`.
+
 ## v0.1.43 - 2026-12-13
 
 ## v0.1.42 - 2026-12-07
