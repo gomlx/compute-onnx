@@ -8,6 +8,7 @@ import (
 
 	onnx "github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/dtypes"
+	"github.com/gomlx/compute/profile"
 	"github.com/gomlx/compute/shapes"
 	"github.com/pkg/errors"
 	"google.golang.org/protobuf/proto"
@@ -19,9 +20,11 @@ type CompiledModel struct {
 	ModelBytes   []byte
 	InputNames   []string
 	InputShapes  []shapes.Shape
-	OutputNames  []string
-	OutputShapes []shapes.Shape
-	UsedDTypes   map[dtypes.DType]bool
+	OutputNames     []string
+	OutputShapes    []shapes.Shape
+	UsedDTypes      map[dtypes.DType]bool
+	NodeAnnotations map[string][]profile.NodeAnnotation
+	Annotations     []profile.NodeAnnotation
 }
 
 func ShapeToONNX(shape shapes.Shape) *onnx.TensorShapeProto {
@@ -254,7 +257,16 @@ func CompileToProto(b *Builder) (*CompiledModel, error) {
 			nodeOutputs = []string{node.name}
 		}
 
+		nodeProtoName := node.name
+		if node.annotation != nil {
+			info := profile.Inspect(node.annotation)
+			if info.Summary != "" {
+				nodeProtoName = info.Summary + "#" + node.name
+			}
+		}
+
 		nodeProto := &onnx.NodeProto{
+			Name:      nodeProtoName,
 			Input:     nodeInputs,
 			Output:    nodeOutputs,
 			OpType:    node.opType,
@@ -307,14 +319,30 @@ func CompileToProto(b *Builder) (*CompiledModel, error) {
 		}
 	}
 
+	var allAnnotations []profile.NodeAnnotation
+	nodeAnnotations := make(map[string][]profile.NodeAnnotation)
+	for _, node := range b.mainFn.nodes {
+		if node.annotation != nil {
+			allAnnotations = profile.AppendAnnotation(allAnnotations, node.annotation, 0)
+			key := node.name
+			info := profile.Inspect(node.annotation)
+			if info.Summary != "" {
+				key = info.Summary + "#" + node.name
+			}
+			nodeAnnotations[key] = profile.AppendAnnotation(nodeAnnotations[key], node.annotation, 0)
+		}
+	}
+
 	return &CompiledModel{
-		Model:        model,
-		ModelBytes:   modelBytes,
-		InputNames:   inputNames,
-		InputShapes:  inputShapes,
-		OutputNames:  outputNames,
-		OutputShapes: outputShapes,
-		UsedDTypes:   usedDTypes,
+		Model:           model,
+		ModelBytes:      modelBytes,
+		InputNames:      inputNames,
+		InputShapes:     inputShapes,
+		OutputNames:     outputNames,
+		OutputShapes:    outputShapes,
+		UsedDTypes:      usedDTypes,
+		NodeAnnotations: nodeAnnotations,
+		Annotations:     allAnnotations,
 	}, nil
 }
 

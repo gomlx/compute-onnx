@@ -17,6 +17,7 @@ type Node struct {
 	shape       shapes.Shape
 	flatValue   any // used if opType == "Constant"
 	attributes  []*onnx.AttributeProto
+	annotation  any
 }
 
 // Shape returns the shape of the node's output tensor.

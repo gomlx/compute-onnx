@@ -166,7 +166,7 @@ func New(config string) (compute.Backend, error) {
 }
 
 func (b *Backend) createExecutable(modelBytes []byte, inputNames []string, inputShapes []shapes.Shape,
-	outputNames []string, outputShapes []shapes.Shape, modelProto *onnx.ModelProto) (compute.Executable, error) {
+	outputNames []string, outputShapes []shapes.Shape, modelProto *onnx.ModelProto) (*Executable, error) {
 	if !b.lifecycle.Enter() {
 		return nil, errors.Wrapf(compute.ErrBackendFinalized, "backend %q: createExecutable", BackendName)
 	}

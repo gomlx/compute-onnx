@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 
 	"github.com/gomlx/compute"
+	"github.com/gomlx/compute-onnx/internal/engine"
 	"github.com/gomlx/compute-onnx/internal/executionprovider"
 	"github.com/gomlx/compute-onnx/internal/graph"
 	"github.com/gomlx/compute-onnx/internal/sessionconfig"
 	onnx "github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/dtypes"
+	"github.com/gomlx/compute/profile"
 	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/compute/support/xsync"
 	"github.com/pkg/errors"
@@ -57,6 +60,10 @@ type Backend struct {
 
 	lifecycle   xsync.Lifecycle
 	execTracker xsync.WeakTracker[Executable]
+
+	profileSession     atomic.Pointer[profile.Session]
+	compiledExecCount  atomic.Int64
+	annotatedExecCount atomic.Int64
 }
 
 // OpsetVersion returns the target ai.onnx opset version used when compiling graphs (default 21).
@@ -194,6 +201,12 @@ func (b *Backend) Capabilities() compute.Capabilities {
 		DynamicAxes:                 true,
 		DynamicShapes:               compute.DynamicShapesNative,
 		DynamicDimDType:             dtypes.Int64,
+		Profiling: compute.ProfilingCapabilities{
+			Annotations:   true,
+			RuntimeToggle: true,
+			OpTimers:      true,
+			Timeline:      true,
+		},
 	}
 	if b.executionProvider == executionprovider.MIGraphX {
 		// The MIGraphX execution provider reliably supports only a subset of dtypes;
@@ -279,7 +292,16 @@ func (b *Backend) Builder(name string) compute.Builder {
 			}
 		}
 
-		return b.createExecutable(compiled.ModelBytes, compiled.InputNames, compiled.InputShapes, compiled.OutputNames, compiled.OutputShapes, compiled.Model)
+		exec, err := b.createExecutable(compiled.ModelBytes, compiled.InputNames, compiled.InputShapes, compiled.OutputNames, compiled.OutputShapes, compiled.Model)
+		if err != nil {
+			return nil, err
+		}
+		b.compiledExecCount.Add(1)
+		if len(compiled.Annotations) > 0 {
+			b.annotatedExecCount.Add(1)
+		}
+		exec.SetProfiler(engine.NewExecProfiler(&b.profileSession, name, compiled.Annotations, compiled.OutputShapes))
+		return exec, nil
 	})
 	gb.SetBackend(b)
 	gb.SetExecutionProvider(b.executionProvider)

@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/gomlx/compute"
+	"github.com/gomlx/compute-onnx/internal/executionprovider"
 	onnx "github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/compute/dtypes/bfloat16"
@@ -354,8 +355,93 @@ func (f *Function) FusedActivation(x compute.Value, cfg compute.ActivationConfig
 
 		return f.Mul(gateAct, xValue)
 
+	case compute.ActivationSoftplus:
+		// ONNX Runtime's native Softplus kernel only supports Float32 on CPU/WASM
+		// (CUDA also supports Float64 and Float16; BFloat16 requires opset 22+).
+		// Cast BFloat16 (and Float16 on non-CUDA providers) through Float32, and
+		// decompose Float64 on non-CUDA providers via the numerically stable
+		// max(z, 0) + log1p(exp(-|z|)) identity.
+		origDType := xNode.shape.DType
+		castToF32 := origDType == dtypes.BFloat16 ||
+			(origDType == dtypes.Float16 && f.executionProvider != executionprovider.CUDA)
+		workNode := xNode
+		if castToF32 {
+			casted, err := f.ConvertDType(xNode, dtypes.Float32)
+			if err != nil {
+				return nil, err
+			}
+			workNode = casted.(*Node)
+		}
+		workDType := workNode.shape.DType
+		beta := cfg.EffectiveBeta()
+		scaled := workNode
+		if beta != 1.0 {
+			betaScalar, err := MakeScalar(f, beta, workDType)
+			if err != nil {
+				return nil, err
+			}
+			mulVal, err := f.Mul(workNode, betaScalar)
+			if err != nil {
+				return nil, err
+			}
+			scaled = mulVal.(*Node)
+		}
+
+		var res compute.Value
+		if workDType == dtypes.Float64 && f.executionProvider != executionprovider.CUDA {
+			zeroScalar, err := MakeScalar(f, 0.0, workDType)
+			if err != nil {
+				return nil, err
+			}
+			posPart, err := f.Max(scaled, zeroScalar)
+			if err != nil {
+				return nil, err
+			}
+			absZ, err := f.Abs(scaled)
+			if err != nil {
+				return nil, err
+			}
+			negAbsZ, err := f.Neg(absZ)
+			if err != nil {
+				return nil, err
+			}
+			expNegAbsZ, err := f.Exp(negAbsZ)
+			if err != nil {
+				return nil, err
+			}
+			logPart, err := f.Log1p(expNegAbsZ)
+			if err != nil {
+				return nil, err
+			}
+			res, err = f.Add(posPart, logPart)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			res = f.addNode(&Node{
+				opType: "Softplus",
+				inputs: []*Node{scaled},
+				shape:  scaled.shape,
+			})
+		}
+
+		if beta != 1.0 {
+			invBetaScalar, err := MakeScalar(f, 1.0/beta, workDType)
+			if err != nil {
+				return nil, err
+			}
+			res, err = f.Mul(res, invBetaScalar)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if castToF32 {
+			return f.ConvertDType(res, origDType)
+		}
+		return res, nil
+
 	default:
-		return nil, errors.Errorf("FusedActivation: unsupported activation %v", cfg.Type)
+		return nil, errors.Wrapf(compute.ErrNotImplemented, "FusedActivation: unsupported activation %v", cfg.Type)
 	}
 }
 
