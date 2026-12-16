@@ -1,3 +1,9 @@
+## Unreleased
+
+- 2026-12-16:
+  - `internal/graph/ops_convgeneral.go`, `conv_transpose_test.go`:
+    - Lowered `Function.ConvGeneral` with `inputDilations > 1` (when `strides == 1`, `batchGroupCount == 1`, 1D–3D spatial axes, and paddings representable by ONNX `ConvTranspose` `pads`/`output_padding`) directly to ONNX `ConvTranspose` instead of materializing 6D zero-insertion via `Pad` + `Conv` (preserving the `Pad` + `Conv` fallback for general combinations). On `PaddlePaddle/PP-OCRv6_small_det_onnx`, this cuts the two upsampling layers from ~76 ms to ~2.3 ms/batch (~2× end-to-end CPU speedup).
+
 ## v0.1.45 - 2026-12-15
 
 ## v0.1.44 - 2026-12-14

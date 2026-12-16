@@ -51,9 +51,17 @@ func (f *Function) ConvGeneral(input, kernel compute.Value, axes compute.Convolv
 	}
 
 	// Lower input dilations (atrous/upsampled inputs, e.g. from transposed convolutions) and/or negative
-	// paddings (edge cropping) via Pad / DynamicPad before delegating to standard ONNX Conv.
+	// paddings (edge cropping). When strides == 1 and paddings fit ONNX ConvTranspose semantics, emit
+	// a native ONNX ConvTranspose node instead of materializing a 6D zero-padded tensor via Pad + Conv.
 	hasInputDilation := slices.ContainsFunc(inputDilations, func(d int) bool { return d > 1 })
 	hasNegativePadding := slices.ContainsFunc(paddings, func(p [2]int) bool { return p[0] < 0 || p[1] < 0 })
+	if hasInputDilation {
+		if ctPads, ctStrides, ctDilations, ctOutputPad, hasOutPad, ok := canLowerToConvTranspose(
+			kernelNode.shape, axes, strides, paddings, inputDilations, kernelDilations, numSpatial, channelGroupCount); ok {
+			return f.lowerConvTranspose(inputNode, kernelNode, rawOutShape, axes,
+				ctPads, ctStrides, ctDilations, ctOutputPad, hasOutPad, channelGroupCount)
+		}
+	}
 	if hasInputDilation || hasNegativePadding {
 		zero, err := f.MakeScalar(0, inputNode.shape.DType)
 		if err != nil {
@@ -322,5 +330,275 @@ func (f *Function) ConvGeneral(input, kernel compute.Value, axes compute.Convolv
 		return f.ConvertDType(finalVal, origDType)
 	}
 
+	return finalVal, nil
+}
+
+// canLowerToConvTranspose checks whether a ConvGeneral with inputDilations > 1 can be represented
+// directly as an ONNX ConvTranspose operator without materializing zero-insertion via Pad.
+func canLowerToConvTranspose(
+	kernelShape shapes.Shape,
+	axes compute.ConvolveAxesConfig,
+	strides []int,
+	paddings [][2]int,
+	inputDilations []int,
+	kernelDilations []int,
+	numSpatial int,
+	channelGroupCount int,
+) (ctPads, ctStrides, ctDilations, ctOutputPad []int64, hasOutPad bool, ok bool) {
+	if numSpatial < 1 || numSpatial > 3 {
+		return nil, nil, nil, nil, false, false
+	}
+	for _, s := range strides {
+		if s != 0 && s != 1 {
+			return nil, nil, nil, nil, false, false
+		}
+	}
+	if channelGroupCount > 1 {
+		cOut := kernelShape.Dimensions[axes.KernelOutputChannels]
+		cInPerGroup := kernelShape.Dimensions[axes.KernelInputChannels]
+		if cOut <= 0 || cInPerGroup <= 0 || cOut%channelGroupCount != 0 {
+			return nil, nil, nil, nil, false, false
+		}
+	}
+
+	ctPads = make([]int64, numSpatial*2)
+	ctStrides = make([]int64, numSpatial)
+	ctDilations = make([]int64, numSpatial)
+	ctOutputPad = make([]int64, numSpatial)
+
+	for i := range numSpatial {
+		d := 1
+		if i < len(inputDilations) && inputDilations[i] > 0 {
+			d = inputDilations[i]
+		}
+		r := 1
+		if i < len(kernelDilations) && kernelDilations[i] > 0 {
+			r = kernelDilations[i]
+		}
+		kSize := kernelShape.Dimensions[axes.KernelSpatial[i]]
+		if kSize <= 0 {
+			return nil, nil, nil, nil, false, false
+		}
+		effK := (kSize-1)*r + 1
+
+		var pBefore, pAfter int
+		if i < len(paddings) {
+			pBefore, pAfter = paddings[i][0], paddings[i][1]
+		}
+
+		// ConvGeneral padding pBefore corresponds to ConvTranspose padBefore = effK - 1 - pBefore.
+		ctPadBefore := effK - 1 - pBefore
+		if ctPadBefore < 0 {
+			return nil, nil, nil, nil, false, false
+		}
+
+		// ConvGeneral padding pAfter corresponds to ConvTranspose (padAfter - outputPadding) = effK - 1 - pAfter.
+		rawPadAfter := effK - 1 - pAfter
+		var ctPadAfter, outPad int
+		if rawPadAfter >= 0 {
+			ctPadAfter = rawPadAfter
+		} else {
+			outPad = -rawPadAfter
+			// ONNX ConvTranspose requires 0 <= output_padding[i] < max(strides[i], dilations[i]).
+			if outPad >= d && outPad >= r {
+				return nil, nil, nil, nil, false, false
+			}
+			hasOutPad = true
+		}
+
+		ctPads[i] = int64(ctPadBefore)
+		ctPads[i+numSpatial] = int64(ctPadAfter)
+		ctStrides[i] = int64(d)
+		ctDilations[i] = int64(r)
+		ctOutputPad[i] = int64(outPad)
+	}
+
+	return ctPads, ctStrides, ctDilations, ctOutputPad, hasOutPad, true
+}
+
+// lowerConvTranspose emits an ONNX ConvTranspose node equivalent to ConvGeneral with inputDilations > 1.
+func (f *Function) lowerConvTranspose(
+	inputNode, kernelNode *Node,
+	outShape shapes.Shape,
+	axes compute.ConvolveAxesConfig,
+	ctPads, ctStrides, ctDilations, ctOutputPad []int64,
+	hasOutPad bool,
+	channelGroupCount int,
+) (compute.Value, error) {
+	rank := inputNode.shape.Rank()
+	numSpatial := rank - 2
+
+	// 1. Transpose input to NCHW / NCDHW format.
+	inputPerm := make([]int, rank)
+	inputPerm[0] = axes.InputBatch
+	inputPerm[1] = axes.InputChannels
+	copy(inputPerm[2:], axes.InputSpatial)
+
+	var inpVal compute.Value = inputNode
+	if !isIdentityPerm(inputPerm) {
+		var err error
+		inpVal, err = f.Transpose(inputNode, inputPerm...)
+		if err != nil {
+			return nil, errors.Wrap(err, "ConvGeneral(ConvTranspose): input transpose failed")
+		}
+	}
+
+	// 2. Transpose kernel to ConvGeneral's canonical OIHW [C_out, C_in/g, spatial...],
+	// then invert spatial reversal and channel ordering to ONNX ConvTranspose's [C_in, C_out/g, spatial...].
+	kernelPerm := make([]int, rank)
+	kernelPerm[0] = axes.KernelOutputChannels
+	kernelPerm[1] = axes.KernelInputChannels
+	copy(kernelPerm[2:], axes.KernelSpatial)
+
+	var kerVal compute.Value = kernelNode
+	if !isIdentityPerm(kernelPerm) {
+		var err error
+		kerVal, err = f.Transpose(kernelNode, kernelPerm...)
+		if err != nil {
+			return nil, errors.Wrap(err, "ConvGeneral(ConvTranspose): kernel transpose failed")
+		}
+	}
+
+	spatialAxes := make([]int, numSpatial)
+	for i := range numSpatial {
+		spatialAxes[i] = 2 + i
+	}
+	var err error
+	kerVal, err = f.Reverse(kerVal, spatialAxes...)
+	if err != nil {
+		return nil, errors.Wrap(err, "ConvGeneral(ConvTranspose): kernel spatial reverse failed")
+	}
+
+	if channelGroupCount == 1 {
+		swapPerm := make([]int, rank)
+		swapPerm[0] = 1
+		swapPerm[1] = 0
+		for i := 2; i < rank; i++ {
+			swapPerm[i] = i
+		}
+		kerVal, err = f.Transpose(kerVal, swapPerm...)
+		if err != nil {
+			return nil, errors.Wrap(err, "ConvGeneral(ConvTranspose): kernel channel transpose failed")
+		}
+	} else {
+		kerDims := kerVal.(*Node).shape.Dimensions
+		cOut := kerDims[0]
+		cInPerGroup := kerDims[1]
+		cOutPerGroup := cOut / channelGroupCount
+		splitDims := make([]int, 0, rank+1)
+		splitDims = append(splitDims, channelGroupCount, cOutPerGroup, cInPerGroup)
+		splitDims = append(splitDims, kerDims[2:]...)
+		kerVal, err = f.Reshape(kerVal, splitDims...)
+		if err != nil {
+			return nil, errors.Wrap(err, "ConvGeneral(ConvTranspose): grouped kernel reshape failed")
+		}
+		groupPerm := make([]int, rank+1)
+		groupPerm[0] = 0
+		groupPerm[1] = 2
+		groupPerm[2] = 1
+		for i := 3; i < rank+1; i++ {
+			groupPerm[i] = i
+		}
+		kerVal, err = f.Transpose(kerVal, groupPerm...)
+		if err != nil {
+			return nil, errors.Wrap(err, "ConvGeneral(ConvTranspose): grouped kernel transpose failed")
+		}
+		mergedDims := make([]int, 0, rank)
+		mergedDims = append(mergedDims, channelGroupCount*cInPerGroup, cOutPerGroup)
+		mergedDims = append(mergedDims, kerDims[2:]...)
+		kerVal, err = f.Reshape(kerVal, mergedDims...)
+		if err != nil {
+			return nil, errors.Wrap(err, "ConvGeneral(ConvTranspose): grouped kernel merge reshape failed")
+		}
+	}
+
+	// 3. Cast integer and Float64 inputs through Float32 (matching Conv).
+	origDType := outShape.DType
+	needCastToFloat32 := !origDType.IsFloat() || origDType == dtypes.Float64
+	if needCastToFloat32 {
+		inpVal, err = f.ConvertDType(inpVal, dtypes.Float32)
+		if err != nil {
+			return nil, err
+		}
+		kerVal, err = f.ConvertDType(kerVal, dtypes.Float32)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// 4. Emit ONNX ConvTranspose node.
+	attributes := []*onnx.AttributeProto{
+		{Name: "pads", Type: onnx.AttributeProto_INTS, Ints: ctPads},
+		{Name: "strides", Type: onnx.AttributeProto_INTS, Ints: ctStrides},
+		{Name: "dilations", Type: onnx.AttributeProto_INTS, Ints: ctDilations},
+	}
+	if hasOutPad {
+		attributes = append(attributes, &onnx.AttributeProto{
+			Name: "output_padding",
+			Type: onnx.AttributeProto_INTS,
+			Ints: ctOutputPad,
+		})
+	}
+	if channelGroupCount > 1 {
+		attributes = append(attributes, &onnx.AttributeProto{
+			Name: "group",
+			Type: onnx.AttributeProto_INT,
+			I:    int64(channelGroupCount),
+		})
+	}
+
+	convOutDType := outShape.DType
+	if needCastToFloat32 {
+		convOutDType = dtypes.Float32
+	}
+	convOutDims := make([]int, rank)
+	convOutDims[0] = outShape.Dimensions[axes.OutputBatch]
+	convOutDims[1] = outShape.Dimensions[axes.OutputChannels]
+	for i, spatialIdx := range axes.OutputSpatial {
+		convOutDims[2+i] = outShape.Dimensions[spatialIdx]
+	}
+	var convOutAxisNames []string
+	if outShape.AxisNames != nil {
+		convOutAxisNames = make([]string, rank)
+		convOutAxisNames[0] = outShape.AxisName(axes.OutputBatch)
+		convOutAxisNames[1] = outShape.AxisName(axes.OutputChannels)
+		for i, spatialIdx := range axes.OutputSpatial {
+			convOutAxisNames[2+i] = outShape.AxisName(spatialIdx)
+		}
+	}
+	convOutShape := makeShape(convOutDType, convOutDims, convOutAxisNames)
+
+	ctNode := f.addNode(&Node{
+		opType:     "ConvTranspose",
+		inputs:     []*Node{inpVal.(*Node), kerVal.(*Node)},
+		shape:      convOutShape,
+		attributes: attributes,
+	})
+
+	// 5. Transpose output back to target layout.
+	outputPerm := make([]int, rank)
+	outputPerm[axes.OutputBatch] = 0
+	outputPerm[axes.OutputChannels] = 1
+	for i, spatialIdx := range axes.OutputSpatial {
+		outputPerm[spatialIdx] = 2 + i
+	}
+
+	var finalVal compute.Value = ctNode
+	if !isIdentityPerm(outputPerm) {
+		finalVal, err = f.Transpose(ctNode, outputPerm...)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if needCastToFloat32 {
+		if origDType.IsInt() {
+			finalVal, err = f.Round(finalVal)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return f.ConvertDType(finalVal, origDType)
+	}
 	return finalVal, nil
 }
