@@ -1,6 +1,8 @@
 ## Unreleased
 
 - 2026-12-16:
+  - `internal/graph/ops_reducewindow.go`, `ops_fused_test.go`:
+    - Lowered full-spatial `ReduceWindow` average pooling (zero padding, unit dilations, and `windowDimensions[i] == inputSpatial[i]` on static spatial dims) directly to ONNX `GlobalAveragePool` instead of `AveragePool`. Combined with `gomlx`'s `HardSigmoidWith` float32-tolerance & `Clamp` fix and `onnx-gomlx`'s `convertGlobalAveragePool` dynamic-batch fix, `onnx-community/mobilenetv3_small_100.lamb_in1k` improves from 1.17× Direct ORT to **0.92× Direct ORT (8% faster than Direct ORT)**, and `GlobalAveragePool` is preserved 1:1 across all vision models (`1/1` on MobileNetV2/V3/V4/HGNetV2, `8/8` on PP-OCRv6).
   - `internal/graph/ops_gather.go`, `gather_test.go`:
     - Added a single-axis full-slice `Gather` fast path (`lowerSingleAxisGather`) lowering `Function.Gather` directly to native ONNX `Gather(operand, indices, axis=k)` (and scalar `Clamp → Clip` for static mapped bounds) instead of transposing `operand` to axis 0 and calling `GatherND`. Combined with `graph.GatherAxis` in `gomlx`/`onnx-gomlx`, this eliminates all runtime transposes on `PaddlePaddle/PP-OCRv6_small_det_onnx`, dropping CPU inference from 2.57 s (1.81× Direct ORT) to **1.21 s (1.03× Direct ORT — full parity)**.
   - `internal/graph/ops_fused.go`, `ops_fused_test.go`:

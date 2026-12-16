@@ -505,3 +505,61 @@ func TestFusedDenseBiasNoExpand(t *testing.T) {
 		assertNoExpand(t, exec)
 	})
 }
+
+func TestReduceWindowGlobalAveragePool(t *testing.T) {
+	onBackend := backend.(*Backend)
+	prevKeep := onBackend.KeepModelProto()
+	onBackend.SetKeepModelProto(true)
+	defer onBackend.SetKeepModelProto(prevKeep)
+
+	b := backend.Builder("global_avg_pool")
+	fn := b.Main()
+	x, err := fn.Parameter("x", shapes.MakeDynamic(dtypes.Float32, []int{shapes.DynamicDim, 2, 2, 2}, []string{"batch", "", "", ""}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	y, err := fn.ReduceWindow(x, compute.ReduceOpSum, []int{1, 1, 2, 2}, []int{1, 1, 1, 1}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fn.Return([]compute.Value{y}, nil); err != nil {
+		t.Fatal(err)
+	}
+	exec, err := b.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exec.Finalize()
+
+	mp := exec.(onnxExecutable).ModelProto()
+	var gapCount, avgCount int
+	for _, n := range mp.GetGraph().GetNode() {
+		switch n.GetOpType() {
+		case "GlobalAveragePool":
+			gapCount++
+		case "AveragePool":
+			avgCount++
+		}
+	}
+	if gapCount != 1 || avgCount != 0 {
+		t.Fatalf("expected 1 GlobalAveragePool and 0 AveragePool, got GlobalAveragePool=%d AveragePool=%d", gapCount, avgCount)
+	}
+
+	inBuf, err := backend.BufferFromFlatData(0, []float32{1, 2, 3, 4, 5, 6, 7, 8}, shapes.Make(dtypes.Float32, 1, 2, 2, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inBuf.Finalize()
+	outs, err := exec.Execute([]compute.Buffer{inBuf}, []bool{false}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outs[0].Finalize()
+	got := make([]float32, 2)
+	if err := outs[0].ToFlatData(got); err != nil {
+		t.Fatal(err)
+	}
+	if ok, diff := testutil.IsInDelta([]float32{10, 26}, got, 1e-4); !ok {
+		t.Fatalf("ReduceWindow(GlobalAveragePool) mismatch:\n%s", diff)
+	}
+}
