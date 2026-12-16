@@ -1,6 +1,8 @@
 ## Unreleased
 
 - 2026-12-16:
+  - `internal/graph/ops_gather.go`, `gather_test.go`:
+    - Added a single-axis full-slice `Gather` fast path (`lowerSingleAxisGather`) lowering `Function.Gather` directly to native ONNX `Gather(operand, indices, axis=k)` (and scalar `Clamp → Clip` for static mapped bounds) instead of transposing `operand` to axis 0 and calling `GatherND`. Combined with `graph.GatherAxis` in `gomlx`/`onnx-gomlx`, this eliminates all runtime transposes on `PaddlePaddle/PP-OCRv6_small_det_onnx`, dropping CPU inference from 2.57 s (1.81× Direct ORT) to **1.21 s (1.03× Direct ORT — full parity)**.
   - `internal/graph/ops_fused.go`, `ops_fused_test.go`:
     - Updated `FusedDense` and `FusedAttentionQKVProjection` to pass 1D trailing-axis bias tensors directly to ONNX `Add` (relying on ONNX's native NumPy-style unidirectional broadcasting) instead of emitting `Reshape → Shape → Concat → Expand` via `broadcastToShape`. Eliminates full-tensor bias broadcast copies and restores ORT's `com.microsoft.BiasGelu` fusion. On `Xenova/convnext-tiny-224`, CPU inference drops from 5.89 s (1.08× Direct ORT) to **4.36 s (0.79× Direct ORT — 26% faster than Direct ORT)**.
   - `internal/graph/ops_binary.go`, `clamp_test.go`:
