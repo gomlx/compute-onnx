@@ -60,8 +60,47 @@ func (f *Function) Min(lhs, rhs compute.Value) (compute.Value, error) {
 	return f.addBinaryOp(compute.OpTypeMin, "Min", lhs, rhs)
 }
 
-// Clamp supports both scalar and elementwise bounds using ONNX Max and Min.
+// onnxClipSupportedDType reports whether ONNX Runtime provides native Clip kernels
+// across CPU/CUDA providers (Int16, Uint16, and BFloat16 lack native ORT Clip kernels
+// and fail when ORT attempts to inline Clip's function body).
+func onnxClipSupportedDType(dt dtypes.DType) bool {
+	switch dt {
+	case dtypes.Float32, dtypes.Float64, dtypes.Float16,
+		dtypes.Int8, dtypes.Uint8, dtypes.Int32, dtypes.Uint32, dtypes.Int64, dtypes.Uint64:
+		return true
+	default:
+		return false
+	}
+}
+
+// Clamp computes element-wise min(max(x, min), max).
+// When both min and max are scalars and the dtype has a native ORT Clip kernel, it emits a
+// single ONNX Clip node so ORT can fuse Conv + Clip (e.g. ReLU6 in MobileNetV2) inside
+// NCHWc kernels without layout reorders. Otherwise it falls back to ONNX Max and Min.
 func (f *Function) Clamp(min, x, max compute.Value) (compute.Value, error) {
+	minNode, ok1 := min.(*Node)
+	xNode, ok2 := x.(*Node)
+	maxNode, ok3 := max.(*Node)
+	if !ok1 || !ok2 || !ok3 {
+		return nil, errors.New("Clamp: inputs must be valid onnxruntime nodes")
+	}
+	if minNode.shape.IsScalar() && maxNode.shape.IsScalar() && onnxClipSupportedDType(xNode.shape.DType) {
+		loShape, err := shapeinference.BinaryOp(compute.OpTypeMax, minNode.shape, xNode.shape)
+		if err != nil {
+			return nil, errors.WithMessage(err, "Clamp lower bound")
+		}
+		outShape, err := shapeinference.BinaryOp(compute.OpTypeMin, loShape, maxNode.shape)
+		if err != nil {
+			return nil, errors.WithMessage(err, "Clamp upper bound")
+		}
+		node := &Node{
+			opType: "Clip",
+			inputs: []*Node{xNode, minNode, maxNode},
+			shape:  outShape,
+		}
+		return f.addNode(node), nil
+	}
+
 	clamped, err := f.Max(min, x)
 	if err != nil {
 		return nil, errors.WithMessage(err, "Clamp lower bound")

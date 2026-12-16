@@ -1,6 +1,8 @@
 ## Unreleased
 
 - 2026-12-16:
+  - `internal/graph/ops_binary.go`, `clamp_test.go`:
+    - Lowered `Function.Clamp` with scalar `min`/`max` bounds on ORT-supported dtypes (`Float32`, `Float64`, `Float16`, `Int8`, `Uint8`, `Int32`, `Uint32`, `Int64`, `Uint64`) to a single ONNX `Clip` node instead of `Max` + `Min` (keeping `Max` + `Min` fallback for elementwise bounds and `BFloat16`), enabling ORT's `ConvActivationFusion` / `NchwcTransformer` to fuse `Conv + Clip` (e.g. ReLU6). On `onnx-community/mobilenet_v2_1.0_224` (with constant weights), this speeds up CPU inference 4.5× (59.8 ms → 13.2 ms/batch, matching Direct ORT's 12.0 ms/batch).
   - `internal/graph/ops_convgeneral.go`, `conv_transpose_test.go`:
     - Lowered `Function.ConvGeneral` with `inputDilations > 1` (when `strides == 1`, `batchGroupCount == 1`, 1D–3D spatial axes, and paddings representable by ONNX `ConvTranspose` `pads`/`output_padding`) directly to ONNX `ConvTranspose` instead of materializing 6D zero-insertion via `Pad` + `Conv` (preserving the `Pad` + `Conv` fallback for general combinations). On `PaddlePaddle/PP-OCRv6_small_det_onnx`, this cuts the two upsampling layers from ~76 ms to ~2.3 ms/batch (~2× end-to-end CPU speedup).
 
