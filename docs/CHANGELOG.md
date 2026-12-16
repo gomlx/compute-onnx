@@ -1,5 +1,10 @@
 ## Unreleased
 
+- 2026-12-17:
+  - `internal/graph/ops_quantized_dense_packed4.go`, `internal/graph/ops_quantized_dense.go`, `ops_fused_test.go`:
+    - Added packed 4-bit `FusedQuantizedDense` lowering (`WeightQuantization.PackedDType == Uint4`, `DenseLayoutOutputsInput`, `Float32`/`Float16` activations) directly to native `com.microsoft.MatMulNBits` (for `QuantLinear`) and `com.microsoft.MatMulBnb4` (`quant_type=1`, for `QuantNF4`), preserving 4-bit weights in memory without unpacking/constant-folding to dense float matrices. Added `TestFusedQuantizedDensePacked4BitONNXOps`.
+    - On `Xenova/convnext-tiny-224`: `q4` preserves all `36/36` `MatMulNBits` nodes (`1,315 → 559` total nodes), cuts CPU Peak MaxRSS from 3.4 GiB to **1.4 GiB**, speeds up warmup 2.3× (`510 → 225 ms`), and runs at **146.8 ms/batch CPU (0.76× vs Direct ORT 192.4 ms/b)**; `bnb4` is now fully supported (`33/36` native `MatMulBnb4` + 3 cross-row stage-0 layers) at **143.4 ms/batch CPU (0.63× vs Direct ORT 226.4 ms/b)** with **1.4 GiB** Peak MaxRSS.
+
 - 2026-12-16:
   - `internal/graph/ops_quantized_dense.go`, `internal/graph/compile.go`, `ops_fused_test.go`:
     - Extracted `FusedQuantizedDense` into its own file (`ops_quantized_dense.go`) and implemented pre-quantized 8-bit `XQuantization` (`QuantLinear`, unblocked along `K`, `(Uint8, Uint8)`, `(Uint8, Int8)`, `(Int8, Int8)`) by lowering directly to ONNX `MatMulInteger` (enabling ORT's `com.microsoft.MatMulIntegerToFloat` fusion), with exact `Int32` algebraic corrections for per-row `a_zero_point` and CUDA `Int8 × Int8` per-channel `b_zero_point`, pre-scale `Int32` / post-scale float bias broadcasting, and optional fused activation. Also added support for `nil` (empty `""`) optional node inputs in `compile.go`.

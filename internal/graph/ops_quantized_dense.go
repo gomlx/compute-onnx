@@ -25,6 +25,7 @@ func quantizationToShapes(opName string, q *compute.Quantization) (*shapeinferen
 		BlockSize:      q.BlockSize,
 		GGMLType:       q.GGMLType,
 		QuantizedDType: q.QuantizedDType,
+		PackedDType:    q.PackedDType,
 	}
 	var scaleNode, zpNode *Node
 	if q.Scale != nil {
@@ -150,11 +151,22 @@ func (f *Function) FusedQuantizedDense(x, weight, bias compute.Value, options co
 		return nil, err
 	}
 
-	if options.WeightQuantization.Scheme != compute.QuantLinear {
-		return nil, errors.Wrapf(compute.ErrNotImplemented, "FusedQuantizedDense: scheme %v not supported for onnxruntime backend", options.WeightQuantization.Scheme)
-	}
 	if options.OutputQuantization != nil {
 		return nil, errors.Wrap(compute.ErrNotImplemented, "FusedQuantizedDense: OutputQuantization is not supported for onnxruntime backend")
+	}
+
+	// Packed 4-bit weights (PackedDType == Uint4, Uint8 storage) -> native com.microsoft.MatMulNBits
+	// (QuantLinear) or com.microsoft.MatMulBnb4 (QuantNF4), keeping weights 4-bit in memory.
+	if options.WeightQuantization.PackedDType != dtypes.InvalidDType {
+		return f.lowerFusedQuantizedDensePacked4Bit(
+			xNode, wNode, biasNode,
+			wScaleNode, wZPNode,
+			options, info,
+		)
+	}
+
+	if options.WeightQuantization.Scheme != compute.QuantLinear {
+		return nil, errors.Wrapf(compute.ErrNotImplemented, "FusedQuantizedDense: scheme %v not supported for onnxruntime backend", options.WeightQuantization.Scheme)
 	}
 	if wNode.shape.DType != dtypes.Int8 && wNode.shape.DType != dtypes.Uint8 {
 		return nil, errors.Wrapf(compute.ErrNotImplemented, "FusedQuantizedDense: weight DType %s not supported for onnxruntime backend", wNode.shape.DType)
