@@ -123,9 +123,11 @@ Below is the summary mapping of `compute.Backend` fused operations to ONNX opera
   ```go
   FusedQuantizedDense(x, weight, bias Value, options FusedQuantizedDenseConfig) (Value, error)
   ```
-- **ONNX Operator Mapping**: Validates quantization metadata via `shapeinference.FusedQuantizedDenseWithInfo`, expands scalar/per-channel/2D block `Scale` and `ZeroPoint` (`BlockAxis` `0` and `1`), dequantizes `Int8`/`Uint8` weights using `floatWeight = (float32(weight) - float32(zeroPoint)) * float32(scale)`, casts to `x`'s float DType if needed, and delegates to `FusedDense` (supporting both `DenseLayoutInputOutputs` and `DenseLayoutOutputsInput`).
+- **ONNX Operator Mapping**: Validates quantization metadata via `shapeinference.FusedQuantizedDenseWithInfo`.
+  - **Pre-quantized 8-bit `XQuantization` (`QuantLinear`, unblocked along `K`)**: For `(Uint8, Uint8)`, `(Uint8, Int8)`, and `(Int8, Int8)` with dtype-matching zero points, lowers directly to ONNX `MatMulInteger` + optional `Int32` pre-scale bias + `Cast(Float32)` + `Mul(xScale * wScale)` + optional float post-scale bias + optional `FusedActivation` (which ORT fuses into `com.microsoft.MatMulIntegerToFloat`). Uses exact `Int32` algebraic corrections for per-row `a_zero_point` and CUDA `Int8 × Int8` per-channel `b_zero_point` (which ORT's `MatMulInteger` kernels restrict to scalar zero points).
+  - **Weight-only `QuantLinear` (`XQuantization == nil`, `Int8`/`Uint8`)**: Expands scalar/per-channel/2D block `Scale` and `ZeroPoint` (`BlockAxis` `0` and `1`), dequantizes weights using `floatWeight = (float32(weight) - float32(zeroPoint)) * float32(scale)`, casts to `x`'s float DType if needed, and delegates to `FusedDense` (supporting both `DenseLayoutInputOutputs` and `DenseLayoutOutputsInput`).
 - **Shortcomings & Limitations**:
-  - Supports weight-only `QuantLinear` (`Int8`/`Uint8`). `QuantNF4`, `QuantGGML`, sub-byte weight DTypes, `XQuantization`, `OutputQuantization`, and `FusedQuantizedDenseVJP` return `ErrNotImplemented`.
+  - `QuantNF4`, `QuantGGML`, sub-byte weight DTypes, `Int8 × Uint8` `XQuantization`, K-blocked `XQuantization`, `OutputQuantization`, and `FusedQuantizedDenseVJP` return `ErrNotImplemented`.
 
 ---
 

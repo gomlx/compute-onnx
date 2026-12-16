@@ -563,3 +563,125 @@ func TestReduceWindowGlobalAveragePool(t *testing.T) {
 		t.Fatalf("ReduceWindow(GlobalAveragePool) mismatch:\n%s", diff)
 	}
 }
+
+func TestFusedQuantizedDensePreQuantizedMatMulInteger(t *testing.T) {
+	onBackend := backend.(*Backend)
+	prevKeep := onBackend.KeepModelProto()
+	onBackend.SetKeepModelProto(true)
+	defer onBackend.SetKeepModelProto(prevKeep)
+
+	b := backend.Builder("quantized_dense_matmul_integer")
+	fn := b.Main()
+	x, err := fn.Parameter("x", shapes.MakeDynamic(dtypes.Uint8, []int{shapes.DynamicDim, 2, 4}, []string{"batch", "", ""}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := fn.Constant([]int8{10, -5, 8, -4, 12, -6, 6, -3, 9, -8, 7, -2}, 4, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wScale, err := fn.Constant([]float32{0.2, 0.1, 0.25}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wZP, err := fn.Constant([]int8{2, -1, 0}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xScale, err := fn.Parameter("xScale", shapes.Make(dtypes.Float32), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xZP, err := fn.Parameter("xZP", shapes.Make(dtypes.Uint8), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bias, err := fn.Constant([]float32{0.5, -0.25, 0.1}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	y, err := fn.FusedQuantizedDense(x, w, bias, compute.FusedQuantizedDenseConfig{
+		WeightQuantization: &compute.Quantization{
+			Scheme:    compute.QuantLinear,
+			Scale:     wScale,
+			ZeroPoint: wZP,
+		},
+		XQuantization: &compute.Quantization{
+			Scheme:    compute.QuantLinear,
+			Scale:     xScale,
+			ZeroPoint: xZP,
+		},
+		Activation:   compute.ActivationConfig{Type: compute.ActivationRelu},
+		WeightLayout: compute.DenseLayoutInputOutputs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fn.Return([]compute.Value{y}, nil); err != nil {
+		t.Fatal(err)
+	}
+	exec, err := b.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exec.Finalize()
+
+	mp := exec.(onnxExecutable).ModelProto()
+	var mmiCount, mmCount, expandCount int
+	for _, n := range mp.GetGraph().GetNode() {
+		switch n.GetOpType() {
+		case "MatMulInteger":
+			mmiCount++
+		case "MatMul":
+			mmCount++
+		case "Expand":
+			expandCount++
+		}
+	}
+	if mmiCount != 1 || mmCount != 0 || expandCount != 0 {
+		t.Fatalf("expected 1 MatMulInteger, 0 MatMul, 0 Expand; got MatMulInteger=%d MatMul=%d Expand=%d",
+			mmiCount, mmCount, expandCount)
+	}
+
+	xBuf, err := backend.BufferFromFlatData(0, []uint8{130, 120, 140, 110, 100, 150, 125, 135}, shapes.Make(dtypes.Uint8, 1, 2, 4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer xBuf.Finalize()
+	xScaleBuf, err := backend.BufferFromFlatData(0, []float32{0.05}, shapes.Make(dtypes.Float32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer xScaleBuf.Finalize()
+	xZPBuf, err := backend.BufferFromFlatData(0, []uint8{125}, shapes.Make(dtypes.Uint8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer xZPBuf.Finalize()
+
+	outs, err := exec.Execute([]compute.Buffer{xBuf, xScaleBuf, xZPBuf}, []bool{false, false, false}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outs[0].Finalize()
+	got := make([]float32, 6)
+	if err := outs[0].ToFlatData(got); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reference calculation:
+	// row0: x-125 = [5, -5, 15, -15]
+	// row1: x-125 = [-25, 25, 0, 10]
+	// w-wZP: [[8,-4,8], [-6,13,-6], [4,-2,9], [-10,8,-2]]
+	// dot0 = [5*8 + (-5)*(-6) + 15*4 + (-15)*(-10), 5*(-4)+(-5)*13+15*(-2)+(-15)*8, 5*8+(-5)*(-6)+15*9+(-15)*(-2)]
+	//      = [280, -235, 235]
+	// dot1 = [-25*8 + 25*(-6) + 0 + 10*(-10), -25*(-4)+25*13+0+10*8, -25*8+25*(-6)+0+10*(-2)]
+	//      = [-450, 505, -370]
+	// scaled + bias, then ReLU:
+	// row0: [max(0, 280*0.01+0.5)=3.3, max(0, -235*0.005-0.25)=0, max(0, 235*0.0125+0.1)=3.0375]
+	// row1: [max(0, -450*0.01+0.5)=0, max(0, 505*0.005-0.25)=2.275, max(0, -370*0.0125+0.1)=0]
+	want := []float32{3.3, 0, 3.0375, 0, 2.275, 0}
+	if ok, diff := testutil.IsInDelta(want, got, 1e-4); !ok {
+		t.Fatalf("FusedQuantizedDense(MatMulInteger) mismatch:\n%s", diff)
+	}
+}

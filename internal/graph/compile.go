@@ -116,7 +116,7 @@ func topologicalSort(nodes []*Node, roots []*Node) []*Node {
 
 	var visit func(n *Node)
 	visit = func(n *Node) {
-		if visited[n] {
+		if n == nil || visited[n] {
 			return
 		}
 		visited[n] = true
@@ -249,7 +249,9 @@ func CompileToProto(b *Builder) (*CompiledModel, error) {
 
 		nodeInputs := make([]string, len(node.inputs))
 		for i, inp := range node.inputs {
-			nodeInputs[i] = inp.name
+			if inp != nil {
+				nodeInputs[i] = inp.name
+			}
 		}
 
 		nodeOutputs := node.outputNames
