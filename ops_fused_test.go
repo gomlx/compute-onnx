@@ -381,3 +381,185 @@ func TestEinsumFloat64(t *testing.T) {
 	}
 	t.Logf("DotGeneral Float64 got: %v", got)
 }
+
+func TestFusedDenseBiasNoExpand(t *testing.T) {
+	onBackend := backend.(*Backend)
+	prevKeep := onBackend.KeepModelProto()
+	onBackend.SetKeepModelProto(true)
+	defer onBackend.SetKeepModelProto(prevKeep)
+
+	assertNoExpand := func(t *testing.T, exec compute.Executable) {
+		t.Helper()
+		mp := exec.(onnxExecutable).ModelProto()
+		if mp == nil {
+			t.Fatal("ModelProto is nil")
+		}
+		for _, n := range mp.GetGraph().GetNode() {
+			if n.GetOpType() == "Expand" {
+				t.Fatalf("unexpected Expand node %q in compiled ModelProto; bias should rely on ONNX Add broadcasting", n.GetName())
+			}
+		}
+	}
+
+	t.Run("FusedDense_4D_DynamicBatch_Gelu", func(t *testing.T) {
+		b := backend.Builder("fused_dense_no_expand")
+		fn := b.Main()
+		x, err := fn.Parameter("x", shapes.MakeDynamic(dtypes.Float32, []int{shapes.DynamicDim, 2, 2, 3}, []string{"batch", "", "", ""}), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := fn.Constant([]float32{
+			1, 0,
+			0, 1,
+			1, 1,
+		}, 3, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bias, err := fn.Constant([]float32{0.5, -0.5}, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		y, err := fn.FusedDense(x, w, bias, compute.DenseConfig{
+			Activation: compute.ActivationConfig{Type: compute.ActivationGelu},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := fn.Return([]compute.Value{y}, nil); err != nil {
+			t.Fatal(err)
+		}
+		exec, err := b.Compile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer exec.Finalize()
+
+		assertNoExpand(t, exec)
+
+		inData := []float32{
+			1, 2, 3, 0, 1, 0,
+			-1, 0, 1, 2, -2, 0,
+		}
+		inBuf, err := backend.BufferFromFlatData(0, inData, shapes.Make(dtypes.Float32, 1, 2, 2, 3))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer inBuf.Finalize()
+		outs, err := exec.Execute([]compute.Buffer{inBuf}, []bool{false}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer outs[0].Finalize()
+		got := make([]float32, 8)
+		if err := outs[0].ToFlatData(got); err != nil {
+			t.Fatal(err)
+		}
+		// Pre-GELU values: [4.5, 4.5, 0.5, 0.5, 0.5, 0.5, 2.5, -2.5]
+		// GELU(4.5)~4.499985, GELU(0.5)~0.345731, GELU(2.5)~2.484476, GELU(-2.5)~-0.015524
+		want := []float32{4.499985, 4.499985, 0.345731, 0.345731, 0.345731, 0.345731, 2.484476, -0.015524}
+		if ok, diff := testutil.IsInDelta(want, got, 1e-4); !ok {
+			t.Fatalf("FusedDense GELU mismatch:\n%s", diff)
+		}
+	})
+
+	t.Run("FusedAttentionQKVProjection_NoExpand", func(t *testing.T) {
+		b := backend.Builder("fused_qkv_no_expand")
+		fn := b.Main()
+		x, err := fn.Parameter("x", shapes.MakeDynamic(dtypes.Float32, []int{shapes.DynamicDim, 2, 2}, []string{"batch", "", ""}), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wQKV, err := fn.Constant([]float32{
+			1, 0, 0, 1, 1, 1,
+			0, 1, 1, 0, 1, -1,
+		}, 2, 6)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bQ, err := fn.Constant([]float32{1, 2}, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bK, err := fn.Constant([]float32{3, 4}, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bV, err := fn.Constant([]float32{5, 6}, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q, k, v, err := fn.FusedAttentionQKVProjection(x, wQKV, bQ, bK, bV, 2, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := fn.Return([]compute.Value{q, k, v}, nil); err != nil {
+			t.Fatal(err)
+		}
+		exec, err := b.Compile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer exec.Finalize()
+
+		assertNoExpand(t, exec)
+	})
+}
+
+func TestReduceWindowGlobalAveragePool(t *testing.T) {
+	onBackend := backend.(*Backend)
+	prevKeep := onBackend.KeepModelProto()
+	onBackend.SetKeepModelProto(true)
+	defer onBackend.SetKeepModelProto(prevKeep)
+
+	b := backend.Builder("global_avg_pool")
+	fn := b.Main()
+	x, err := fn.Parameter("x", shapes.MakeDynamic(dtypes.Float32, []int{shapes.DynamicDim, 2, 2, 2}, []string{"batch", "", "", ""}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	y, err := fn.ReduceWindow(x, compute.ReduceOpSum, []int{1, 1, 2, 2}, []int{1, 1, 1, 1}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fn.Return([]compute.Value{y}, nil); err != nil {
+		t.Fatal(err)
+	}
+	exec, err := b.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exec.Finalize()
+
+	mp := exec.(onnxExecutable).ModelProto()
+	var gapCount, avgCount int
+	for _, n := range mp.GetGraph().GetNode() {
+		switch n.GetOpType() {
+		case "GlobalAveragePool":
+			gapCount++
+		case "AveragePool":
+			avgCount++
+		}
+	}
+	if gapCount != 1 || avgCount != 0 {
+		t.Fatalf("expected 1 GlobalAveragePool and 0 AveragePool, got GlobalAveragePool=%d AveragePool=%d", gapCount, avgCount)
+	}
+
+	inBuf, err := backend.BufferFromFlatData(0, []float32{1, 2, 3, 4, 5, 6, 7, 8}, shapes.Make(dtypes.Float32, 1, 2, 2, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inBuf.Finalize()
+	outs, err := exec.Execute([]compute.Buffer{inBuf}, []bool{false}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outs[0].Finalize()
+	got := make([]float32, 2)
+	if err := outs[0].ToFlatData(got); err != nil {
+		t.Fatal(err)
+	}
+	if ok, diff := testutil.IsInDelta([]float32{10, 26}, got, 1e-4); !ok {
+		t.Fatalf("ReduceWindow(GlobalAveragePool) mismatch:\n%s", diff)
+	}
+}

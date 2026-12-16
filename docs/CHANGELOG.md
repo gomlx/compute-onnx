@@ -1,3 +1,17 @@
+## Unreleased
+
+- 2026-12-16:
+  - `internal/graph/ops_reducewindow.go`, `ops_fused_test.go`:
+    - Lowered full-spatial `ReduceWindow` average pooling (zero padding, unit dilations, and `windowDimensions[i] == inputSpatial[i]` on static spatial dims) directly to ONNX `GlobalAveragePool` instead of `AveragePool`. Combined with `gomlx`'s `HardSigmoidWith` float32-tolerance & `Clamp` fix and `onnx-gomlx`'s `convertGlobalAveragePool` dynamic-batch fix, `onnx-community/mobilenetv3_small_100.lamb_in1k` improves from 1.17× Direct ORT to **0.92× Direct ORT (8% faster than Direct ORT)**, and `GlobalAveragePool` is preserved 1:1 across all vision models (`1/1` on MobileNetV2/V3/V4/HGNetV2, `8/8` on PP-OCRv6).
+  - `internal/graph/ops_gather.go`, `gather_test.go`:
+    - Added a single-axis full-slice `Gather` fast path (`lowerSingleAxisGather`) lowering `Function.Gather` directly to native ONNX `Gather(operand, indices, axis=k)` (and scalar `Clamp → Clip` for static mapped bounds) instead of transposing `operand` to axis 0 and calling `GatherND`. Combined with `graph.GatherAxis` in `gomlx`/`onnx-gomlx`, this eliminates all runtime transposes on `PaddlePaddle/PP-OCRv6_small_det_onnx`, dropping CPU inference from 2.57 s (1.81× Direct ORT) to **1.21 s (1.03× Direct ORT — full parity)**.
+  - `internal/graph/ops_fused.go`, `ops_fused_test.go`:
+    - Updated `FusedDense` and `FusedAttentionQKVProjection` to pass 1D trailing-axis bias tensors directly to ONNX `Add` (relying on ONNX's native NumPy-style unidirectional broadcasting) instead of emitting `Reshape → Shape → Concat → Expand` via `broadcastToShape`. Eliminates full-tensor bias broadcast copies and restores ORT's `com.microsoft.BiasGelu` fusion. On `Xenova/convnext-tiny-224`, CPU inference drops from 5.89 s (1.08× Direct ORT) to **4.36 s (0.79× Direct ORT — 26% faster than Direct ORT)**.
+  - `internal/graph/ops_binary.go`, `clamp_test.go`:
+    - Lowered `Function.Clamp` with scalar `min`/`max` bounds on ORT-supported dtypes (`Float32`, `Float64`, `Float16`, `Int8`, `Uint8`, `Int32`, `Uint32`, `Int64`, `Uint64`) to a single ONNX `Clip` node instead of `Max` + `Min` (keeping `Max` + `Min` fallback for elementwise bounds and `BFloat16`), enabling ORT's `ConvActivationFusion` / `NchwcTransformer` to fuse `Conv + Clip` (e.g. ReLU6). On `onnx-community/mobilenet_v2_1.0_224` (with constant weights), this speeds up CPU inference 4.5× (59.8 ms → 13.2 ms/batch, matching Direct ORT's 12.0 ms/batch).
+  - `internal/graph/ops_convgeneral.go`, `conv_transpose_test.go`:
+    - Lowered `Function.ConvGeneral` with `inputDilations > 1` (when `strides == 1`, `batchGroupCount == 1`, 1D–3D spatial axes, and paddings representable by ONNX `ConvTranspose` `pads`/`output_padding`) directly to ONNX `ConvTranspose` instead of materializing 6D zero-insertion via `Pad` + `Conv` (preserving the `Pad` + `Conv` fallback for general combinations). On `PaddlePaddle/PP-OCRv6_small_det_onnx`, this cuts the two upsampling layers from ~76 ms to ~2.3 ms/batch (~2× end-to-end CPU speedup).
+
 ## v0.1.45 - 2026-12-15
 
 ## v0.1.44 - 2026-12-14

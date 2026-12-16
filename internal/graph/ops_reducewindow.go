@@ -357,36 +357,66 @@ func (f *Function) ReduceWindow(
 		}
 	}
 
-	attributes := []*onnx.AttributeProto{
-		{
-			Name: "kernel_shape",
-			Type: onnx.AttributeProto_INTS,
-			Ints: kernelShape,
-		},
-		{
-			Name: "pads",
-			Type: onnx.AttributeProto_INTS,
-			Ints: onnxPads,
-		},
-		{
-			Name: "strides",
-			Type: onnx.AttributeProto_INTS,
-			Ints: onnxStrides,
-		},
+	isGlobalAvgPool := false
+	if ortOpType == "AveragePool" {
+		isGlobalAvgPool = true
+		for _, p := range onnxPads {
+			if p != 0 {
+				isGlobalAvgPool = false
+				break
+			}
+		}
+		for _, d := range onnxDilations {
+			if d != 1 {
+				isGlobalAvgPool = false
+				break
+			}
+		}
+		for i := range numSpatial {
+			origSpatialAxis := inputPerm[2+i]
+			inDim := opNode.shape.Dimensions[origSpatialAxis]
+			if inDim <= 0 || int64(inDim) != kernelShape[i] {
+				isGlobalAvgPool = false
+				break
+			}
+		}
 	}
 
-	if ortOpType == "MaxPool" {
-		attributes = append(attributes, &onnx.AttributeProto{
-			Name: "dilations",
-			Type: onnx.AttributeProto_INTS,
-			Ints: onnxDilations,
-		})
-	} else if ortOpType == "AveragePool" {
-		attributes = append(attributes, &onnx.AttributeProto{
-			Name: "count_include_pad",
-			Type: onnx.AttributeProto_INT,
-			I:    1,
-		})
+	var attributes []*onnx.AttributeProto
+	if isGlobalAvgPool {
+		ortOpType = "GlobalAveragePool"
+	} else {
+		attributes = []*onnx.AttributeProto{
+			{
+				Name: "kernel_shape",
+				Type: onnx.AttributeProto_INTS,
+				Ints: kernelShape,
+			},
+			{
+				Name: "pads",
+				Type: onnx.AttributeProto_INTS,
+				Ints: onnxPads,
+			},
+			{
+				Name: "strides",
+				Type: onnx.AttributeProto_INTS,
+				Ints: onnxStrides,
+			},
+		}
+
+		if ortOpType == "MaxPool" {
+			attributes = append(attributes, &onnx.AttributeProto{
+				Name: "dilations",
+				Type: onnx.AttributeProto_INTS,
+				Ints: onnxDilations,
+			})
+		} else if ortOpType == "AveragePool" {
+			attributes = append(attributes, &onnx.AttributeProto{
+				Name: "count_include_pad",
+				Type: onnx.AttributeProto_INT,
+				I:    1,
+			})
+		}
 	}
 
 	// 3. Intermediate NCHW output shape for Pool node

@@ -233,92 +233,121 @@ func (f *Function) Gather(
 			}
 		}
 
-		var maxBoundVal compute.Value
-		if allMappedStatic {
-			maxBounds := make([]int64, V)
-			for i, axis := range startIndexMap {
-				maxBounds[i] = int64(max(0, operandShape.Dimensions[axis]-sliceSizes[axis]))
-			}
-			boundDims := make([]int, K+1)
-			for i := range K {
-				boundDims[i] = 1
-			}
-			boundDims[K] = V
-			maxBoundVal, err = f.Constant(maxBounds, boundDims...)
+		if V == 1 && allMappedStatic {
+			axis := startIndexMap[0]
+			maxBoundScalar, err := f.MakeScalar(int64(max(0, operandShape.Dimensions[axis]-sliceSizes[axis])), dtypes.Int64)
 			if err != nil {
 				return nil, err
 			}
+			clamped, err := f.Clamp(zeroConst, indicesNode, maxBoundScalar)
+			if err != nil {
+				return nil, err
+			}
+			indicesNode = clamped.(*Node)
 		} else {
-			zero1D, err := f.Constant([]int64{0}, 1)
-			if err != nil {
-				return nil, err
-			}
-			boundParts := make([]compute.Value, V)
-			for i, axis := range startIndexMap {
-				dim := operandShape.Dimensions[axis]
-				if dim != shapes.DynamicDim {
-					c, err := f.Constant([]int64{int64(max(0, dim-sliceSizes[axis]))}, 1)
-					if err != nil {
-						return nil, err
-					}
-					boundParts[i] = c
-				} else {
-					dimScalar, err := f.DynamicDimensionSize(operandNode, axis)
-					if err != nil {
-						return nil, err
-					}
-					dim1D, err := f.Reshape(dimScalar, 1)
-					if err != nil {
-						return nil, err
-					}
-					sliceConst, err := f.Constant([]int64{int64(sliceSizes[axis])}, 1)
-					if err != nil {
-						return nil, err
-					}
-					subVal, err := f.Sub(dim1D, sliceConst)
-					if err != nil {
-						return nil, err
-					}
-					clampedBound, err := f.Max(subVal, zero1D)
-					if err != nil {
-						return nil, err
-					}
-					boundParts[i] = clampedBound
+			var maxBoundVal compute.Value
+			if allMappedStatic {
+				maxBounds := make([]int64, V)
+				for i, axis := range startIndexMap {
+					maxBounds[i] = int64(max(0, operandShape.Dimensions[axis]-sliceSizes[axis]))
 				}
-			}
-			var bound1D compute.Value
-			if V == 1 {
-				bound1D = boundParts[0]
-			} else {
-				bound1D, err = f.Concatenate(0, boundParts...)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if K == 0 {
-				maxBoundVal = bound1D
-			} else {
 				boundDims := make([]int, K+1)
 				for i := range K {
 					boundDims[i] = 1
 				}
 				boundDims[K] = V
-				maxBoundVal, err = f.Reshape(bound1D, boundDims...)
+				maxBoundVal, err = f.Constant(maxBounds, boundDims...)
 				if err != nil {
 					return nil, err
 				}
+			} else {
+				zero1D, err := f.Constant([]int64{0}, 1)
+				if err != nil {
+					return nil, err
+				}
+				boundParts := make([]compute.Value, V)
+				for i, axis := range startIndexMap {
+					dim := operandShape.Dimensions[axis]
+					if dim != shapes.DynamicDim {
+						c, err := f.Constant([]int64{int64(max(0, dim-sliceSizes[axis]))}, 1)
+						if err != nil {
+							return nil, err
+						}
+						boundParts[i] = c
+					} else {
+						dimScalar, err := f.DynamicDimensionSize(operandNode, axis)
+						if err != nil {
+							return nil, err
+						}
+						dim1D, err := f.Reshape(dimScalar, 1)
+						if err != nil {
+							return nil, err
+						}
+						sliceConst, err := f.Constant([]int64{int64(sliceSizes[axis])}, 1)
+						if err != nil {
+							return nil, err
+						}
+						subVal, err := f.Sub(dim1D, sliceConst)
+						if err != nil {
+							return nil, err
+						}
+						clampedBound, err := f.Max(subVal, zero1D)
+						if err != nil {
+							return nil, err
+						}
+						boundParts[i] = clampedBound
+					}
+				}
+				var bound1D compute.Value
+				if V == 1 {
+					bound1D = boundParts[0]
+				} else {
+					bound1D, err = f.Concatenate(0, boundParts...)
+					if err != nil {
+						return nil, err
+					}
+				}
+				if K == 0 {
+					maxBoundVal = bound1D
+				} else {
+					boundDims := make([]int, K+1)
+					for i := range K {
+						boundDims[i] = 1
+					}
+					boundDims[K] = V
+					maxBoundVal, err = f.Reshape(bound1D, boundDims...)
+					if err != nil {
+						return nil, err
+					}
+				}
+			}
+
+			clampedMin, err := f.Max(indicesNode, zeroConst)
+			if err != nil {
+				return nil, err
+			}
+			clampedMax, err := f.Min(clampedMin, maxBoundVal)
+			if err != nil {
+				return nil, err
+			}
+			indicesNode = clampedMax.(*Node)
+		}
+	}
+
+	// Fast path: single-axis full-slice Gather (e.g. graph.GatherAxis / ONNX Gather(axis=k) / embedding lookup).
+	// Lower directly to native ONNX Gather(operand, indices, axis=k) without transposing operand or using GatherND.
+	if V == 1 && len(collapsedSliceAxes) == 1 && collapsedSliceAxes[0] == startIndexMap[0] {
+		gatherAxis := startIndexMap[0]
+		fullUnmappedSlices := true
+		for axis := range operandShape.Rank() {
+			if axis != gatherAxis && sliceSizes[axis] != operandShape.Dimensions[axis] {
+				fullUnmappedSlices = false
+				break
 			}
 		}
-
-		clampedMin, err := f.Max(indicesNode, zeroConst)
-		if err != nil {
-			return nil, err
+		if fullUnmappedSlices {
+			return f.lowerSingleAxisGather(operandNode, indicesNode, gatherAxis, K, offsetOutputAxes, outShape)
 		}
-		clampedMax, err := f.Min(clampedMin, maxBoundVal)
-		if err != nil {
-			return nil, err
-		}
-		indicesNode = clampedMax.(*Node)
 	}
 
 	// 3. Expand non-collapsed mapped axes into explicit window coordinate grids [B..., W_0..W_{M-1}, V]
@@ -569,6 +598,112 @@ func (f *Function) Gather(
 			return nil, errors.Wrap(err, "Gather: failed to transpose gathered output to final output axes placement")
 		}
 		finalNode = finalVal.(*Node)
+	}
+	finalNode.shape = outShape
+	return finalNode, nil
+}
+
+// lowerSingleAxisGather emits a native ONNX Gather(operand, flatIndices, axis=gatherAxis) node
+// when indexing a single collapsed axis with full slices on all remaining axes.
+func (f *Function) lowerSingleAxisGather(
+	operandNode, indicesNode *Node,
+	gatherAxis, K int,
+	offsetOutputAxes []int,
+	outShape shapes.Shape,
+) (compute.Value, error) {
+	// Squeeze trailing size-1 coordinate-vector axis: [B_0..B_{K-1}, 1] -> [B_0..B_{K-1}] (or scalar when K == 0).
+	var flatIndices *Node
+	if indicesNode.shape.IsDynamic() {
+		specs := make([]compute.DynamicDimensionSpec, K)
+		for i := range K {
+			if indicesNode.shape.Dimensions[i] == shapes.DynamicDim {
+				dimVal, err := f.DynamicDimensionSize(indicesNode, i)
+				if err != nil {
+					return nil, errors.Wrap(err, "Gather: failed to get dynamic dimension size for indices squeeze")
+				}
+				specs[i] = compute.DynamicDimensionSpec{
+					Name:  indicesNode.shape.AxisName(i),
+					Value: dimVal,
+				}
+			} else {
+				specs[i] = compute.DynamicDimensionSpec{Static: indicesNode.shape.Dimensions[i]}
+			}
+		}
+		reshaped, err := f.DynamicReshape(indicesNode, specs...)
+		if err != nil {
+			return nil, errors.Wrap(err, "Gather: failed to dynamic squeeze trailing index vector axis")
+		}
+		flatIndices = reshaped.(*Node)
+	} else {
+		reshaped, err := f.Reshape(indicesNode, indicesNode.shape.Dimensions[:K]...)
+		if err != nil {
+			return nil, errors.Wrap(err, "Gather: failed to squeeze trailing index vector axis")
+		}
+		flatIndices = reshaped.(*Node)
+	}
+
+	operandShape := operandNode.shape
+	opRank := operandShape.Rank()
+	gatherRank := opRank - 1 + K
+	gatherDims := make([]int, 0, gatherRank)
+	gatherDims = append(gatherDims, operandShape.Dimensions[:gatherAxis]...)
+	gatherDims = append(gatherDims, flatIndices.shape.Dimensions...)
+	gatherDims = append(gatherDims, operandShape.Dimensions[gatherAxis+1:]...)
+
+	gatherAxisNames := make([]string, gatherRank)
+	if operandShape.AxisNames != nil {
+		copy(gatherAxisNames[:gatherAxis], operandShape.AxisNames[:gatherAxis])
+		copy(gatherAxisNames[gatherAxis+K:], operandShape.AxisNames[gatherAxis+1:])
+	}
+	if flatIndices.shape.AxisNames != nil {
+		copy(gatherAxisNames[gatherAxis:gatherAxis+K], flatIndices.shape.AxisNames)
+	}
+	gatherShape := makeShape(operandShape.DType, gatherDims, gatherAxisNames)
+
+	gatherNode := f.addNode(&Node{
+		opType: "Gather",
+		inputs: []*Node{operandNode, flatIndices},
+		shape:  gatherShape,
+		attributes: []*onnx.AttributeProto{
+			{
+				Name: "axis",
+				Type: onnx.AttributeProto_INT,
+				I:    int64(gatherAxis),
+			},
+		},
+	})
+
+	// Build permutation from ONNX Gather's output [D_0..D_{k-1}, B_0..B_{K-1}, D_{k+1}..D_{R-1}]
+	// to the requested offsetOutputAxes placement. For GatherAxis and axis-0 Gather, P is identity.
+	sortedNonCollapsedOpAxes := make([]int, 0, opRank-1)
+	for a := range opRank {
+		if a != gatherAxis {
+			sortedNonCollapsedOpAxes = append(sortedNonCollapsedOpAxes, a)
+		}
+	}
+	P := make([]int, gatherRank)
+	batchIdx := 0
+	for outAxis := range gatherRank {
+		if offsetPos := slices.Index(offsetOutputAxes, outAxis); offsetPos != -1 {
+			opAxis := sortedNonCollapsedOpAxes[offsetPos]
+			if opAxis < gatherAxis {
+				P[outAxis] = opAxis
+			} else {
+				P[outAxis] = opAxis - 1 + K
+			}
+		} else {
+			P[outAxis] = gatherAxis + batchIdx
+			batchIdx++
+		}
+	}
+
+	finalNode := gatherNode
+	if !isIdentityPerm(P) {
+		transposed, err := f.Transpose(gatherNode, P...)
+		if err != nil {
+			return nil, errors.Wrap(err, "Gather: failed to transpose ONNX Gather output to requested layout")
+		}
+		finalNode = transposed.(*Node)
 	}
 	finalNode.shape = outShape
 	return finalNode, nil

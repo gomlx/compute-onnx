@@ -28,6 +28,18 @@ func init() {
 	registerOp(compute.OpTypeFusedTopK)
 }
 
+// addBiasBroadcast emits a single ONNX Add node relying on ONNX's native NumPy-style
+// unidirectional broadcasting of a trailing-axis bias (e.g. 1D [outFeatures] onto [..., outFeatures]).
+// Avoiding explicit Reshape/Expand preserves ORT's BiasGelu and Gemm fusions and avoids
+// materializing full-size broadcast copies of the bias tensor.
+func addBiasBroadcast(f *Function, xNode, biasNode *Node) *Node {
+	return f.addNode(&Node{
+		opType: "Add",
+		inputs: []*Node{xNode, biasNode},
+		shape:  xNode.shape,
+	})
+}
+
 func broadcastToShape(f *Function, val compute.Value, targetRef *Node) (compute.Value, error) {
 	valNode, ok := val.(*Node)
 	if !ok {
@@ -666,18 +678,10 @@ func (f *Function) FusedDense(x, weight, bias compute.Value, options compute.Den
 		return nil, errors.Wrap(err, "FusedDense: matmul failed")
 	}
 
-	// Add bias if provided
+	// Add bias if provided using ONNX Add's native unidirectional broadcasting.
 	outVal := dotRes
 	if biasNode != nil {
-		dotNode := dotRes.(*Node)
-		biasReshaped, err := broadcastToShape(f, biasNode, dotNode)
-		if err != nil {
-			return nil, errors.Wrap(err, "FusedDense: bias reshape failed")
-		}
-		outVal, err = f.Add(dotRes, biasReshaped)
-		if err != nil {
-			return nil, errors.Wrap(err, "FusedDense: bias addition failed")
-		}
+		outVal = addBiasBroadcast(f, dotRes.(*Node), biasNode)
 	}
 
 	// Apply activation
@@ -1332,15 +1336,7 @@ func (f *Function) FusedAttentionQKVProjection(
 		if !ok {
 			return nil, nil, nil, errors.New("FusedAttentionQKVProjection: biasQ must be a valid onnxruntime node")
 		}
-		qNode := qSlice.(*Node)
-		bqReshaped, err := broadcastToShape(f, bqNode, qNode)
-		if err != nil {
-			return nil, nil, nil, errors.Wrap(err, "FusedAttentionQKVProjection: biasQ reshape failed")
-		}
-		queryRes, err = f.Add(queryRes, bqReshaped)
-		if err != nil {
-			return nil, nil, nil, errors.Wrap(err, "FusedAttentionQKVProjection: adding biasQ failed")
-		}
+		queryRes = addBiasBroadcast(f, qSlice.(*Node), bqNode)
 	}
 
 	if biasK != nil {
@@ -1348,15 +1344,7 @@ func (f *Function) FusedAttentionQKVProjection(
 		if !ok {
 			return nil, nil, nil, errors.New("FusedAttentionQKVProjection: biasK must be a valid onnxruntime node")
 		}
-		kNode := kSlice.(*Node)
-		bkReshaped, err := broadcastToShape(f, bkNode, kNode)
-		if err != nil {
-			return nil, nil, nil, errors.Wrap(err, "FusedAttentionQKVProjection: biasK reshape failed")
-		}
-		keyRes, err = f.Add(keyRes, bkReshaped)
-		if err != nil {
-			return nil, nil, nil, errors.Wrap(err, "FusedAttentionQKVProjection: adding biasK failed")
-		}
+		keyRes = addBiasBroadcast(f, kSlice.(*Node), bkNode)
 	}
 
 	if biasV != nil {
@@ -1364,15 +1352,7 @@ func (f *Function) FusedAttentionQKVProjection(
 		if !ok {
 			return nil, nil, nil, errors.New("FusedAttentionQKVProjection: biasV must be a valid onnxruntime node")
 		}
-		vNode := vSlice.(*Node)
-		bvReshaped, err := broadcastToShape(f, bvNode, vNode)
-		if err != nil {
-			return nil, nil, nil, errors.Wrap(err, "FusedAttentionQKVProjection: biasV reshape failed")
-		}
-		valueRes, err = f.Add(valueRes, bvReshaped)
-		if err != nil {
-			return nil, nil, nil, errors.Wrap(err, "FusedAttentionQKVProjection: adding biasV failed")
-		}
+		valueRes = addBiasBroadcast(f, vSlice.(*Node), bvNode)
 	}
 
 	return queryRes, keyRes, valueRes, nil
