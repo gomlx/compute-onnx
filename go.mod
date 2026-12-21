@@ -3,7 +3,7 @@ module github.com/gomlx/compute-onnx
 go 1.27
 
 require (
-	github.com/gomlx/compute v0.1.46-0.20261218204525-7a7dda663228
+	github.com/gomlx/compute v0.1.46-0.20261220221200-8a7e6b1c6c40
 	github.com/pkg/errors v0.9.1
 	google.golang.org/protobuf v1.36.11
 	k8s.io/klog/v2 v2.140.0
